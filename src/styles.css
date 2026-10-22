@@ -714,6 +714,8 @@ input[type="range"] { width: 100%; height: 3px; accent-color: #c85454; cursor: p
 .method-note { padding: 13px 15px; color: #667581; background: #f8fafb; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.6; }
 .asset-combination-panel { grid-column: 1 / -1; min-width: 0; }
 .combination-title-row { min-height: 58px; padding-top: 10px; border-bottom: 1px solid var(--line-soft); }
+.combination-ranking-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.combination-ranking-date { color: #6f7d89; font: 400 12px Consolas, "Microsoft YaHei", monospace; white-space: nowrap; }
 .combination-pool-strip { display: flex; align-items: flex-start; gap: 14px; padding: 10px 14px; background: #fff; border-bottom: 1px solid var(--line); }
 .combination-pool-label { width: 110px; flex: 0 0 auto; display: flex; flex-direction: column; gap: 3px; padding-top: 5px; }
 .combination-pool-label span { color: #34434f; font-size: 12px; font-weight: 600; }
@@ -741,7 +743,6 @@ input[type="range"] { width: 100%; height: 3px; accent-color: #c85454; cursor: p
 .combination-replace-notice .icon-button { width: 27px; height: 27px; margin-left: auto; color: inherit; }
 .combination-toolbar { display: flex; align-items: center; gap: 14px; }
 .combination-toolbar > span { color: #6f7d89; font-size: 11px; white-space: nowrap; }
-.combination-toolbar .combination-ranking-date { padding-left: 14px; border-left: 1px solid var(--line); color: #445461; font-family: Consolas, "Microsoft YaHei", monospace; font-weight: 600; }
 .combination-state { min-height: 90px; display: flex; align-items: center; justify-content: center; gap: 8px; color: #74818c; font-size: 12px; }
 .combination-state.error { color: #a74444; }
 .combination-leader { display: grid; grid-template-columns: minmax(320px, 1.8fr) repeat(3, minmax(150px, 1fr)); border-bottom: 1px solid var(--line); }

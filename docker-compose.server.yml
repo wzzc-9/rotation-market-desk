@@ -18,10 +18,10 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
       args:
-        # This deployment is exposed through the existing public Nginx at
-        # /rotation-market-desk/. Keep static assets and API calls under it.
-        VITE_BASE_URL: ${VITE_BASE_URL:-/rotation-market-desk/}
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/rotation-market-desk}
+        # Standalone deployment serves the site at http://server-ip:8080/.
+        # A reverse proxy deployed under a subpath can override both values.
+        VITE_BASE_URL: ${VITE_BASE_URL:-/}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/}
     depends_on:
       api:
         condition: service_healthy
