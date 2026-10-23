@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { fetchTencentMarketJson } = require('./tencent-market.cjs');
 
 if (!process.env.ROTATION_CALCULATION_ROOT) throw new Error('缺少 ROTATION_CALCULATION_ROOT，请通过后端计算任务运行');
 const projectRoot = path.resolve(process.env.ROTATION_CALCULATION_ROOT);
@@ -22,9 +23,7 @@ const ranges = [
 async function getJson(url) {
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return await response.json();
+      return await fetchTencentMarketJson(url);
     } catch (error) {
       if (attempt === 3) throw error;
       await new Promise((resolve) => setTimeout(resolve, attempt * 400));
@@ -79,7 +78,7 @@ function migrateLegacyHistory() {
     }
     const rows = new Map();
     for (const [start, end] of ranges) {
-      const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${marketCode},day,${start},${end},640,qfq`;
+      const url = `fqkline/get?param=${marketCode},day,${start},${end},640,qfq`;
       const payload = await getJson(url);
       const block = payload.data?.[marketCode];
       for (const row of block?.qfqday ?? block?.day ?? []) rows.set(row[0], row);

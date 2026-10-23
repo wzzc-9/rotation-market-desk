@@ -6,6 +6,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { DuckDBInstance } from '@duckdb/node-api';
+import { fetchTencentMarketJson } from '../scripts/tencent-market.cjs';
 import { activateMysqlStrategyPoolCache, flushMysqlWrites, getMysqlCombinationPage, getMysqlEtfDailyPriceHistories, getMysqlEtfs, importCombinationFile, isMysqlEnabled, listMysqlObjects, queueMysqlObjectDelete, queueMysqlObjectWrite, readMysqlObject, replaceMysqlObjects, upsertMysqlEtfDailyPrices } from './mysql-store.js';
 
 export type MarketCategory = 'A股宽基' | '海外指数' | '商品' | '债券';
@@ -1402,12 +1403,7 @@ async function latestTradingDateOnOrBefore(date: string) {
   const cached = tradingDateCache.get(date);
   if (cached) return cached;
   const formattedDate = `${date.slice(0, 4)}-${date.slice(4, 6)}-${date.slice(6)}`;
-  const response = await fetch(`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,,${formattedDate},10,qfq`, {
-    headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) throw new Error(`交易日查询接口返回 HTTP ${response.status}`);
-  const payload = await response.json() as { data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }> };
+  const payload = await fetchTencentMarketJson(`fqkline/get?param=sh000001,day,,${formattedDate},10,qfq`) as { data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }> };
   const block = payload.data?.sh000001;
   const latest = (block?.qfqday ?? block?.day ?? [])
     .map((row) => row[0])
@@ -1432,12 +1428,7 @@ export async function getAdjacentTradingDate(date: string, direction: 'previous'
   const endDate = shiftCalendarDate(actualDate, 40) < latestDate ? shiftCalendarDate(actualDate, 40) : latestDate;
   const formattedStart = `${startDate.slice(0, 4)}-${startDate.slice(4, 6)}-${startDate.slice(6)}`;
   const formattedEnd = `${endDate.slice(0, 4)}-${endDate.slice(4, 6)}-${endDate.slice(6)}`;
-  const response = await fetch(`https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh000001,day,${formattedStart},${formattedEnd},40,qfq`, {
-    headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) throw new Error(`交易日查询接口返回 HTTP ${response.status}`);
-  const payload = await response.json() as { data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }> };
+  const payload = await fetchTencentMarketJson(`fqkline/get?param=sh000001,day,${formattedStart},${formattedEnd},40,qfq`) as { data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }> };
   const block = payload.data?.sh000001;
   const next = (block?.qfqday ?? block?.day ?? [])
     .map((row) => row[0].replaceAll('-', ''))
@@ -1940,14 +1931,7 @@ function parseRow(row: TencentRow): Candle {
 }
 
 async function fetchSymbol(config: SymbolConfig) {
-  const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${config.marketCode},day,,,320,qfq`;
-  const response = await fetch(url, {
-    headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' },
-    signal: AbortSignal.timeout(12_000),
-  });
-  if (!response.ok) throw new Error(`${config.code} 行情接口返回 HTTP ${response.status}`);
-
-  const payload = await response.json() as {
+  const payload = await fetchTencentMarketJson(`fqkline/get?param=${config.marketCode},day,,,320,qfq`) as {
     data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }>;
   };
   const block = payload.data?.[config.marketCode];
@@ -1969,16 +1953,11 @@ async function fetchFullQfqSymbol(config: SymbolConfig) {
     const endRangeYear = Math.min(startYear + 1, endYear);
     const start = `${startYear}-01-01`;
     const end = `${endRangeYear}-12-31`;
-    const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${config.marketCode},day,${start},${end},640,qfq`;
+    const path = `fqkline/get?param=${config.marketCode},day,${start},${end},640,qfq`;
     let lastError: unknown;
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       try {
-        const response = await fetch(url, {
-          headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' },
-          signal: AbortSignal.timeout(12_000),
-        });
-        if (!response.ok) throw new Error(`${config.code} 历史行情接口返回 HTTP ${response.status}`);
-        const payload = await response.json() as {
+        const payload = await fetchTencentMarketJson(path) as {
           data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }>;
         };
         const block = payload.data?.[config.marketCode];
@@ -2005,16 +1984,11 @@ async function fetchFullQfqSymbol(config: SymbolConfig) {
 }
 
 async function fetchQfqSymbolRange(config: SymbolConfig, start: string, end: string) {
-  const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${config.marketCode},day,${start},${end},640,qfq`;
+  const path = `fqkline/get?param=${config.marketCode},day,${start},${end},640,qfq`;
   let lastError: unknown;
   for (let attempt = 1; attempt <= 3; attempt += 1) {
     try {
-      const response = await fetch(url, {
-        headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' },
-        signal: AbortSignal.timeout(12_000),
-      });
-      if (!response.ok) throw new Error(`${config.code} 增量行情接口返回 HTTP ${response.status}`);
-      const payload = await response.json() as {
+      const payload = await fetchTencentMarketJson(path) as {
         data?: Record<string, { qfqday?: TencentRow[]; day?: TencentRow[] }>;
       };
       const block = payload.data?.[config.marketCode];
@@ -2482,10 +2456,7 @@ function parseMinuteRows(rows: string[]) {
 }
 
 async function fetchMinuteHistory(config: SymbolConfig): Promise<MarketHistory> {
-  const url = `https://web.ifzq.gtimg.cn/appstock/app/minute/query?code=${config.marketCode}`;
-  const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' }, signal: AbortSignal.timeout(12_000) });
-  if (!response.ok) throw new Error(`${config.code} 分时接口返回 HTTP ${response.status}`);
-  const payload = await response.json() as { data?: Record<string, { data?: { data?: string[]; date?: string }; qt?: Record<string, string[]> }> };
+  const payload = await fetchTencentMarketJson(`minute/query?code=${config.marketCode}`) as { data?: Record<string, { data?: { data?: string[]; date?: string }; qt?: Record<string, string[]> }> };
   const block = payload.data?.[config.marketCode];
   const points = parseMinuteRows(block?.data?.data ?? []);
   if (points.length === 0) throw new Error(`${config.code} 暂无有效分时数据`);
@@ -2505,10 +2476,7 @@ async function fetchMinuteHistory(config: SymbolConfig): Promise<MarketHistory> 
 }
 
 async function fetchKlineHistory(config: SymbolConfig, period: Exclude<HistoryPeriod, 'minute'>): Promise<MarketHistory> {
-  const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${config.marketCode},${period},,,640,qfq`;
-  const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 rotation-market-desk/1.0' }, signal: AbortSignal.timeout(12_000) });
-  if (!response.ok) throw new Error(`${config.code} ${period} K线接口返回 HTTP ${response.status}`);
-  const payload = await response.json() as { data?: Record<string, Record<string, TencentRow[]>> };
+  const payload = await fetchTencentMarketJson(`fqkline/get?param=${config.marketCode},${period},,,640,qfq`) as { data?: Record<string, Record<string, TencentRow[]>> };
   const block = payload.data?.[config.marketCode] ?? {};
   const rows = block[`qfq${period}`] ?? block[period] ?? [];
   const candles = rows.map(parseRow);
