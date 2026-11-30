@@ -18,10 +18,10 @@ services:
       context: .
       dockerfile: Dockerfile.frontend
       args:
-        # Standalone deployment serves the site at http://server-ip:8080/.
-        # A reverse proxy deployed under a subpath can override both values.
-        VITE_BASE_URL: ${VITE_BASE_URL:-/}
-        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-/}
+        # Relative paths support both :8080/ and /rotation-market-desk/.
+        # Keep the trailing slash on the public page URL.
+        VITE_BASE_URL: ${VITE_BASE_URL:-./}
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-.}
     depends_on:
       api:
         condition: service_healthy

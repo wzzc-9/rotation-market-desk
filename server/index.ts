@@ -1,9 +1,12 @@
 import Fastify from 'fastify';
+import { isDailyAssetStrategy } from './asset-rotation-settings.js';
+import { registerDailyAssetRoutes } from './daily-asset-routes.js';
 import { getAfterCloseSchedulerStatus, startAfterCloseScheduler } from './after-close-scheduler.js';
 import { getAdjacentTradingDate, getAssetRotationCombinations, getAssetRotationSnapshot, getAssetRotationTop1Combinations, getAssetRotationTop1Snapshot, getBullPointSnapshot, getDualEtfSnapshot, getIndustryMa20Combinations, getIndustryMa20Snapshot, getKdjTurningPointSnapshot, getMacdConfluenceSnapshot, getMacdKdjSnapshot, getMacdPullbackSnapshot, getMa5ResonanceSnapshot, getMarketHistory, getRotationCombinations, getRotationSnapshot, getVolumeSnapshot, listBullPointSnapshotDates, listKdjTurningPointSnapshotDates, listMacdKdjSnapshotDates, listMacdPullbackSnapshotDates, listMa5ResonanceSnapshotDates, listMacdSnapshotDates, listVolumeSnapshotDates, recalculateAssetCombinationPool, recalculateAssetRotationPool, recalculateAssetRotationTop1CombinationPool, recalculateAssetRotationTop1Pool, recalculateIndustryMa20CombinationPool, recalculateIndustryMa20Pool, recalculateRotationCombinationPool, recalculateRotationPool, replaceAssetRotationPool, replaceAssetRotationTop1Pool, replaceIndustryMa20Pool, replaceRotationPool, searchEtfs, updateAssetCombinationPool, updateAssetRotationPool, updateAssetRotationTop1CombinationPool, updateAssetRotationTop1Pool, updateDualEtfPool, updateIndustryMa20CombinationPool, updateIndustryMa20Pool, updateRotationCombinationPool, updateRotationPool, type AssetRotationCombinationDirection, type AssetRotationCombinationSort, type HistoryPeriod } from './market-service.js';
 import { closeMysqlStore, deleteMysqlSavedRotationPool, initializeMysqlStore, listMysqlSavedRotationPools, mysqlStoreStats, saveMysqlRotationPool, type MysqlSavedPoolStrategy } from './mysql-store.js';
 
 const app = Fastify({ logger: true });
+registerDailyAssetRoutes(app);
 type CombinationQuery = {
   sort?: AssetRotationCombinationSort;
   direction?: AssetRotationCombinationDirection;
@@ -23,6 +26,7 @@ const combinationFilters = (query: CombinationQuery) => ({
   codes: String(query.codes ?? '').split(',').map((code) => code.trim()).filter(Boolean),
 });
 const savedPoolStrategy = (strategy: string): MysqlSavedPoolStrategy => {
+  if (isDailyAssetStrategy(strategy)) return strategy;
   if (strategy === 'rotation' || strategy === 'asset-rotation' || strategy === 'asset-rotation-top1' || strategy === 'industry-ma20') return strategy;
   throw new Error('该策略不支持保存轮动标的池');
 };

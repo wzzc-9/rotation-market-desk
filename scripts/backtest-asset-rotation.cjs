@@ -6,6 +6,7 @@ const projectRoot = path.resolve(process.env.ROTATION_CALCULATION_ROOT);
 const strategyDirectoryName = process.env.ASSET_ROTATION_DIRECTORY || 'asset-rotation';
 const strategy = process.env.ASSET_ROTATION_STRATEGY || 'asset-rotation';
 const holdRankLimit = Math.max(1, Number(process.env.ASSET_ROTATION_HOLD_RANK_LIMIT || 2));
+const frequency = process.env.ASSET_ROTATION_FREQUENCY === 'daily' ? 'daily' : 'weekly';
 const backtestVersion = process.env.ASSET_ROTATION_BACKTEST_VERSION || 'asset-rotation-return20-ma28-weekly-v2';
 const strategyLabel = process.env.ASSET_ROTATION_LABEL || '全球大类资产 ETF 轮动';
 const strategyDirectory = path.join(projectRoot, 'data', strategyDirectoryName);
@@ -51,6 +52,7 @@ function run() {
   const simulationDates = [...allDates].filter((date) => date <= '2025-12-31').sort();
   const dates = simulationDates.filter((date) => date >= '2016-01-01');
   const rebalanceDates = new Set(simulationDates.filter((date, index) => {
+    if (frequency === 'daily') return true;
     const nextDate = simulationDates[index + 1];
     if (!nextDate) return true;
     const current = new Date(`${date}T00:00:00Z`);

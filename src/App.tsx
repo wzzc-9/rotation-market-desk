@@ -38,12 +38,13 @@ import {
 import type { EChartsCoreOption } from 'echarts/core';
 import EChart from './EChart';
 import { apiFetch } from './api';
+import type { AssetStrategyId } from './market';
 import { assetRotationVideoBenchmark, dualEtfVideoBenchmark, type AnnualReturn } from './backtest';
 import { formatPct, formatVolume, movingAverage, type AssetRotationCombinationsResponse, type BullPointSnapshot, type EtfSearchResult, type HistoryPeriod, type KdjTurningPointSnapshot, type MacdKdjSnapshot, type MacdPullbackSnapshot, type MacdSnapshot, type Ma5ResonanceSnapshot, type MarketHistoryResponse, type RankedMarket, type RotationBacktestResponse, type RotationResponse, type RotationYearPerformance, type SavedRotationPool, type VolumeSnapshot } from './market';
 
 type View = 'dashboard' | 'screener' | 'strategy';
 type ScreeningStrategyId = 'macd' | 'macd-pullback' | 'macd-kdj' | 'kdj-turning-point' | 'volume-signals' | 'ma5-resonance' | 'bull-points';
-type StrategyId = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'dual-etf' | 'industry-ma20' | 'intersection' | ScreeningStrategyId;
+type StrategyId = 'rotation' | AssetStrategyId | 'dual-etf' | 'industry-ma20' | 'intersection' | ScreeningStrategyId;
 type StrategyGroupId = 'index' | 'stock';
 type Category = '全部' | RankedMarket['category'];
 type PoolSymbol = Pick<EtfSearchResult, 'code' | 'name' | 'category'>;
@@ -79,6 +80,8 @@ const strategyWorkspaceTabs: Record<StrategyId, WorkspaceTab> = {
   rotation: { id: 'strategy:rotation', label: '宽基动量轮动', view: 'strategy', strategyId: 'rotation', icon: Activity, closable: true },
   'asset-rotation': { id: 'strategy:asset-rotation', label: '全球大类资产轮动', view: 'strategy', strategyId: 'asset-rotation', icon: GitMerge, closable: true },
   'asset-rotation-top1': { id: 'strategy:asset-rotation-top1', label: '全球大类资产轮动（只持第1名）', view: 'strategy', strategyId: 'asset-rotation-top1', icon: GitMerge, closable: true },
+  'asset-rotation-daily-top1': { id: 'strategy:asset-rotation-daily-top1', label: '全球大类资产日度轮动（只持第1名）', view: 'strategy', strategyId: 'asset-rotation-daily-top1', icon: GitMerge, closable: true },
+  'asset-rotation-daily': { id: 'strategy:asset-rotation-daily', label: '全球大类资产日度轮动（保持前2名）', view: 'strategy', strategyId: 'asset-rotation-daily', icon: GitMerge, closable: true },
   'dual-etf': { id: 'strategy:dual-etf', label: '双 ETF 动量轮动', view: 'strategy', strategyId: 'dual-etf', icon: ArrowUpDown, closable: true },
   'industry-ma20': { id: 'strategy:industry-ma20', label: '行业 ETF 20 日均线', view: 'strategy', strategyId: 'industry-ma20', icon: TrendingUp, closable: true },
   intersection: { id: 'strategy:intersection', label: '策略交集', view: 'strategy', strategyId: 'intersection', icon: GitMerge, closable: true },
@@ -737,7 +740,7 @@ function StockKlineCell({ code, name }: { code: string; name: string }) {
   </button>;
 }
 
-type SavedPoolStrategy = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'industry-ma20';
+type SavedPoolStrategy = 'rotation' | AssetStrategyId | 'industry-ma20';
 
 function SavedPoolManager({ strategy, markets, updating, onApply }: { strategy: SavedPoolStrategy; markets: PoolSymbol[]; updating: boolean; onApply: (codes: string[]) => Promise<void> }) {
   const [savedPools, setSavedPools] = useState<SavedRotationPool[]>([]);
@@ -1446,9 +1449,10 @@ function Screener({
   );
 }
 
-function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPoolUpdating = false, onReplaceRotationPool }: { strategy: 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'industry-ma20'; rotationPoolCodes: string[]; rotationPoolUpdating?: boolean; onReplaceRotationPool: (codes: string[]) => Promise<void> }) {
-  const isAssetRotation = strategy === 'asset-rotation' || strategy === 'asset-rotation-top1';
-  const isAssetRotationTop1 = strategy === 'asset-rotation-top1';
+function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPoolUpdating = false, onReplaceRotationPool }: { strategy: 'rotation' | AssetStrategyId | 'industry-ma20'; rotationPoolCodes: string[]; rotationPoolUpdating?: boolean; onReplaceRotationPool: (codes: string[]) => Promise<void> }) {
+  const isAssetRotation = strategy.startsWith('asset-rotation');
+  const isAssetRotationTop1 = strategy.endsWith('top1');
+  const isWeekly = isAssetRotation && !strategy.includes('daily');
   const isIndustryMa20 = strategy === 'industry-ma20';
   const endpointBase = `/api/strategy/${strategy}/combinations`;
   type CombinationSortKey = 'score' | 'ten-year' | 'five-year' | 'current-year';
@@ -1755,7 +1759,7 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
                       ? <><p><b>分段区间</b>{result.periods.earlyFiveYear.start} 至 {result.periods.earlyFiveYear.end}；{result.periods.fiveYear.start} 至 {result.periods.fiveYear.end}，两个区间不重叠。</p><p><b>稳定性</b>近 10 年每日滚动 252 个交易日收益的第 10 百分位，数值越高越好。</p></>
                       : <p><b>近 5 年</b>{result.periods.fiveYear.start} 至 {result.periods.fiveYear.end}。</p>}
                     <p><b>组合范围</b>完整枚举 3—{result.universe.length} 只 ETF，排除仅含 2 只 ETF 的组合。</p>
-                    <p><b>执行规则</b>{isAssetRotation ? `周末收盘信号、20 日涨幅排名、MA28 与${isAssetRotationTop1 ? '第 1 名' : '前 2 名'}持有。` : isIndustryMa20 ? '每日收盘信号、放量突破 MA20 且量比不低于 1.5 时入场，跌破 MA20 退出。' : '每日收盘信号、收盘价相对 MA20 的动量排名与第 1 名持有。'}未计手续费、滑点与冲击成本。</p>
+                    <p><b>执行规则</b>{isAssetRotation ? `${isWeekly ? '周末' : '每日'}收盘信号、20 日涨幅排名、MA28 与${isAssetRotationTop1 ? '第 1 名' : '前 2 名'}持有。` : isIndustryMa20 ? '每日收盘信号、放量突破 MA20 且量比不低于 1.5 时入场，跌破 MA20 退出。' : '每日收盘信号、收盘价相对 MA20 的动量排名与第 1 名持有。'}未计手续费、滑点与冲击成本。</p>
                   </div>
                 </div>
               </details>}
@@ -1779,7 +1783,7 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
         </form>
         <div className="combination-table-wrap">
           <table className="combination-table">
-            <thead><tr><th>序号</th><th title="全部组合中的固定综合排名，筛选后不变">排名</th><th>ETF 组合</th><th>数量</th><th>{sortableHeader('score', '综合得分')}</th><th>{sortableHeader('ten-year', '近10年收益')}</th><th>10年年化</th><th>10年回撤</th><th>{sortableHeader('five-year', '近5年收益')}</th><th>5年年化</th><th>5年回撤</th><th>{sortableHeader('current-year', `${result.periods.currentYear.year}收益`)}</th><th>今年回撤</th><th>{isAssetRotation ? '周度交易' : '每日交易'}</th><th>当前持仓</th><th>操作</th></tr></thead>
+            <thead><tr><th>序号</th><th title="全部组合中的固定综合排名，筛选后不变">排名</th><th>ETF 组合</th><th>数量</th><th>{sortableHeader('score', '综合得分')}</th><th>{sortableHeader('ten-year', '近10年收益')}</th><th>10年年化</th><th>10年回撤</th><th>{sortableHeader('five-year', '近5年收益')}</th><th>5年年化</th><th>5年回撤</th><th>{sortableHeader('current-year', `${result.periods.currentYear.year}收益`)}</th><th>今年回撤</th><th>{isWeekly ? '周度交易' : '每日交易'}</th><th>当前持仓</th><th>操作</th></tr></thead>
             <tbody>{result.combinations.map((item) => (
               <tr key={item.id}>
                 <td className="combination-sequence">{item.displayRank.toLocaleString()}</td>
@@ -1828,9 +1832,12 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
   );
 }
 
-function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor, poolSymbols, poolUpdating = false, onRemoveMarket, onReplaceCombination, variant = 'broad', refreshing = false, onRefresh }: { markets: RankedMarket[]; yearPerformance: RotationYearPerformance; strategyBacktest?: RotationBacktestResponse; poolEditor?: ReactNode; poolSymbols?: PoolSymbol[]; poolUpdating?: boolean; onRemoveMarket?: (market: PoolSymbol) => void; onReplaceCombination?: (codes: string[]) => Promise<void>; variant?: 'broad' | 'asset' | 'asset-top1' | 'dual' | 'industry'; refreshing?: boolean; onRefresh?: () => void }) {
+function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor, poolSymbols, poolUpdating = false, onRemoveMarket, onReplaceCombination, variant = 'broad', dailyAsset = false, refreshing = false, onRefresh }: { markets: RankedMarket[]; yearPerformance: RotationYearPerformance; strategyBacktest?: RotationBacktestResponse; poolEditor?: ReactNode; poolSymbols?: PoolSymbol[]; poolUpdating?: boolean; onRemoveMarket?: (market: PoolSymbol) => void; onReplaceCombination?: (codes: string[]) => Promise<void>; variant?: 'broad' | 'asset' | 'asset-top1' | 'dual' | 'industry'; dailyAsset?: boolean; refreshing?: boolean; onRefresh?: () => void }) {
   const isAssetRotation = variant === 'asset' || variant === 'asset-top1';
   const isAssetRotationTop1 = variant === 'asset-top1';
+  const isWeekly = isAssetRotation && !dailyAsset;
+  const assetStrategy: AssetStrategyId = dailyAsset ? isAssetRotationTop1 ? 'asset-rotation-daily-top1' : 'asset-rotation-daily' : isAssetRotationTop1 ? 'asset-rotation-top1' : 'asset-rotation';
+  const assetTitle = dailyAsset ? `全球大类资产 ETF 日度轮动（${isAssetRotationTop1 ? '只持第 1 名' : '保持前 2 名'}）` : isAssetRotationTop1 ? '全球大类资产 ETF 轮动（只持第 1 名）' : '全球大类资产 ETF 轮动';
   const isDualEtf = variant === 'dual';
   const isIndustryMa20 = variant === 'industry';
   const leader = markets[0];
@@ -1870,7 +1877,7 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
     };
   }, [backtestStartYear, filteredPerformanceReturns, strategyBacktest?.period.start, yearPerformance.lastTradingDate]);
   const rules = isAssetRotation ? [
-    { title: '计算涨幅', copy: `每周最后一个交易日收盘后计算标的池内 ${poolSize} 只 ETF 的 20 日涨幅并从高到低排名。`, icon: Activity },
+    { title: '计算涨幅', copy: `${isWeekly ? '每周最后一个交易日' : '每个交易日'}收盘后计算标的池内 ${poolSize} 只 ETF 的 20 日涨幅并从高到低排名。`, icon: Activity },
     { title: '执行买入', copy: '20 日涨幅排名第 1，且收盘价站上 MA28，两个条件同时满足才买入。', icon: TrendingUp },
     { title: '持续持有', copy: isAssetRotationTop1 ? '持仓保持在涨幅第 1 名，同时收盘价不低于 MA28，则继续持有。' : '持仓保持在涨幅前 2 名，同时收盘价不低于 MA28，则继续持有。', icon: Check },
     { title: '卖出避险', copy: isAssetRotationTop1 ? '持仓跌出前 1 或跌破 MA28 即卖出切换；全部不满足时保持空仓。' : '持仓跌出前 2 或跌破 MA28 即卖出切换；全部不满足时保持空仓。', icon: TrendingDown },
@@ -1895,9 +1902,9 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
       <section className="view-heading strategy-heading">
         <div>
           <span className="eyebrow">STRATEGY / {isAssetRotation ? 'GLOBAL ASSET ROTATION' : isDualEtf ? 'DUAL ETF MOMENTUM' : isIndustryMa20 ? 'INDUSTRY MA20' : 'ACTIVE'}</span>
-          <h1>{isAssetRotation ? isAssetRotationTop1 ? '全球大类资产 ETF 轮动（只持第 1 名）' : '全球大类资产 ETF 轮动' : isDualEtf ? '双 ETF 20 日动量轮动' : isIndustryMa20 ? '行业 ETF 20 日均线策略' : '宽基 20 日动量轮动'}</h1>
+          <h1>{isAssetRotation ? assetTitle : isDualEtf ? '双 ETF 20 日动量轮动' : isIndustryMa20 ? '行业 ETF 20 日均线策略' : '宽基 20 日动量轮动'}</h1>
           <p>{isAssetRotation
-            ? `当前 ${poolSize} 只 ETF 周度轮动，${isAssetRotationTop1 ? '仅持有 20 日涨幅第 1 名' : '持仓可保留在涨幅前 2 名'}，可按名称或代码调整标的池，弱市允许空仓。`
+            ? `当前 ${poolSize} 只 ETF ${isWeekly ? '周度' : '日度'}轮动，${isAssetRotationTop1 ? '仅持有 20 日涨幅第 1 名' : '持仓可保留在涨幅前 2 名'}，可按名称或代码调整标的池，弱市允许空仓。`
             : isDualEtf
               ? `默认跟踪创业板与纳指两条成长主线，当前 ${poolSize} 只 ETF 每日强弱轮动，可调整标的池。`
               : isIndustryMa20
@@ -1928,8 +1935,8 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
         </div>
         <div className="signal-stat">
           <span>下次检查</span>
-          <strong>{isAssetRotation ? '周五 15:00' : '15:00'}</strong>
-          <small>{isAssetRotation ? '本周最后一个交易日' : '下一个交易日收盘'}</small>
+          <strong>{isWeekly ? '周五 15:00' : '15:00'}</strong>
+          <small>{isWeekly ? '本周最后一个交易日' : '下一个交易日收盘'}</small>
         </div>
       </section>
 
@@ -1957,7 +1964,7 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
         <section className="panel year-performance-panel">
           <div className="panel-title-row">
             <div><span className="eyebrow">{yearPerformance.year} YTD EXECUTION</span><h3>{yearPerformance.year} 年交易节点</h3></div>
-            <span className="source-note">截至 {formatTradingDate(yearPerformance.lastTradingDate)} · {isAssetRotation ? '周度' : '每日'}收盘信号</span>
+            <span className="source-note">截至 {formatTradingDate(yearPerformance.lastTradingDate)} · {isWeekly ? '周度' : '每日'}收盘信号</span>
           </div>
           <div className="year-performance-summary">
             <div><span>今年以来累计收益</span><strong className={yearPerformance.cumulativeReturn >= 0 ? 'up' : 'down'}>{formatPct(yearPerformance.cumulativeReturn)}</strong></div>
@@ -1998,7 +2005,7 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
               </div>
               <div><span className="eyebrow">{performanceRange} {isAssetRotation ? 'RULE REPLAY' : 'BACKTEST'}</span><h3>{performanceTitle}</h3></div>
             </div>
-            <span className="source-note">{isAssetRotation ? '前复权日线计算信号 · 现价使用实时原始报价' : '前复权日线'} · {isAssetRotation ? '周度' : '每日'}收盘信号 · 未计费用</span>
+            <span className="source-note">{isAssetRotation ? '前复权日线计算信号 · 现价使用实时原始报价' : '前复权日线'} · {isWeekly ? '周度' : '每日'}收盘信号 · 未计费用</span>
           </div>
           <div className="backtest-summary">
             <div><span>{performanceRange} 年累计收益</span><strong className={performanceSummary.cumulativeReturn >= 0 ? 'up' : 'down'}>{formatPct(performanceSummary.cumulativeReturn)}</strong></div>
@@ -2006,7 +2013,7 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
             <div><span>正收益年份</span><strong>{performanceSummary.positiveYears} / {filteredPerformanceReturns.length}</strong></div>
             <div><span>最大回撤</span><strong className="down">{performanceSummary.worstDrawdown.toFixed(2)}%</strong></div>
           </div>
-          {isAssetRotation && <div className="video-benchmark-bar"><strong>视频展示口径</strong><span>累计收益 <b>+{assetRotationVideoBenchmark.cumulativeReturn.toFixed(2)}%</b></span><span>年化 <b>+{assetRotationVideoBenchmark.annualizedReturn.toFixed(2)}%</b></span><span>当前回撤 <b>{assetRotationVideoBenchmark.currentDrawdown.toFixed(2)}%</b></span><span>最大回撤 <b>{assetRotationVideoBenchmark.worstDrawdown.toFixed(2)}%</b></span><span>卡玛 <b>{assetRotationVideoBenchmark.calmarRatio.toFixed(2)}</b></span><span>夏普 <b>{assetRotationVideoBenchmark.sharpeRatio.toFixed(2)}</b></span></div>}
+          {isWeekly && <div className="video-benchmark-bar"><strong>视频展示口径</strong><span>累计收益 <b>+{assetRotationVideoBenchmark.cumulativeReturn.toFixed(2)}%</b></span><span>年化 <b>+{assetRotationVideoBenchmark.annualizedReturn.toFixed(2)}%</b></span><span>当前回撤 <b>{assetRotationVideoBenchmark.currentDrawdown.toFixed(2)}%</b></span><span>最大回撤 <b>{assetRotationVideoBenchmark.worstDrawdown.toFixed(2)}%</b></span><span>卡玛 <b>{assetRotationVideoBenchmark.calmarRatio.toFixed(2)}</b></span><span>夏普 <b>{assetRotationVideoBenchmark.sharpeRatio.toFixed(2)}</b></span></div>}
           {isDualEtf && <div className="video-benchmark-bar"><strong>视频展示口径</strong><span>累计收益 <b>+{dualEtfVideoBenchmark.cumulativeReturn.toFixed(2)}%</b></span><span>年化 <b>+{dualEtfVideoBenchmark.annualizedReturn.toFixed(2)}%</b></span><span>当前回撤 <b>{dualEtfVideoBenchmark.currentDrawdown.toFixed(2)}%</b></span><span>最大回撤 <b>{dualEtfVideoBenchmark.worstDrawdown.toFixed(2)}%</b></span><span>卡玛 <b>{dualEtfVideoBenchmark.calmarRatio.toFixed(2)}</b></span><span>夏普 <b>{dualEtfVideoBenchmark.sharpeRatio.toFixed(2)}</b></span></div>}
           <div className="performance-content">
             <AnnualReturnChart data={filteredPerformanceReturns} />
@@ -2030,7 +2037,9 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
           </div>
           <div className="method-note">
             {isAssetRotation
-              ? '本地复算区间：2016-01-04 至 2025-12-31；ETF 上市满 28 个交易日后进入排名，每周最后一个交易日收盘计算信号，持有下一交易周收益。视频与本地复算因行情源、ETF复权和交易费用口径不同，结果会有差异。'
+              ? dailyAsset
+                ? '本地复算区间：2016-01-04 至 2025-12-31；ETF 上市满 28 个交易日后进入排名，每个交易日收盘计算 20 日涨幅与 MA28，收盘确认信号后承接下一交易日收益。结果未计交易费用。'
+                : '本地复算区间：2016-01-04 至 2025-12-31；ETF 上市满 28 个交易日后进入排名，每周最后一个交易日收盘计算信号，持有下一交易周收益。视频与本地复算因行情源、ETF复权和交易费用口径不同，结果会有差异。'
               : isDualEtf
                 ? '本地复算区间：2016-01-04 至 2025-12-31；每日比较前复权收盘价的 20 日涨幅，领先 ETF 站上 MA20 才持有。视频区间为 2019-11-20 至 2026-07-24，行情源与执行口径不同，结果不会完全一致。'
                 : isIndustryMa20
@@ -2039,15 +2048,15 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
           </div>
         </section>
 
-        {onReplaceCombination && <RotationCombinationExplorer strategy={isAssetRotation ? isAssetRotationTop1 ? 'asset-rotation-top1' : 'asset-rotation' : isIndustryMa20 ? 'industry-ma20' : 'rotation'} rotationPoolCodes={(poolSymbols ?? markets).map((item) => item.code)} rotationPoolUpdating={poolUpdating} onReplaceRotationPool={onReplaceCombination} />}
+        {onReplaceCombination && <RotationCombinationExplorer strategy={isAssetRotation ? assetStrategy : isIndustryMa20 ? 'industry-ma20' : 'rotation'} rotationPoolCodes={(poolSymbols ?? markets).map((item) => item.code)} rotationPoolUpdating={poolUpdating} onReplaceRotationPool={onReplaceCombination} />}
 
         <section className="panel notes-panel">
           <div className="panel-title-row"><div><span className="eyebrow">RISK CONTROL</span><h3>执行约束</h3></div></div>
           <div className="constraint-grid">
-            <div><span>调仓频率</span><strong>{isAssetRotation ? '每周' : '每日'}</strong><small>仅使用收盘数据</small></div>
+            <div><span>调仓频率</span><strong>{isWeekly ? '每周' : '每日'}</strong><small>仅使用收盘数据</small></div>
             <div><span>最大持仓</span><strong>1 只</strong><small>等权满仓持有</small></div>
             <div><span>空仓机制</span><strong>启用</strong><small>无标的满足条件</small></div>
-            <div><span>信号确认</span><strong>{isAssetRotation ? '周末收盘' : 'T 日收盘'}</strong><small>下一交易时点执行</small></div>
+            <div><span>信号确认</span><strong>{isWeekly ? '周末收盘' : 'T 日收盘'}</strong><small>下一交易时点执行</small></div>
           </div>
           <div className="risk-note">
             <CircleDollarSign size={18} />
@@ -2098,9 +2107,9 @@ function PoolRemovalDialog({ market, strategyName, deferred = false, onCancel, o
   );
 }
 
-function AssetRotationStrategy({ top1 = false }: { top1?: boolean }) {
-  const strategy = top1 ? 'asset-rotation-top1' : 'asset-rotation';
-  const strategyName = top1 ? '全球大类资产轮动（只持第 1 名）' : '全球大类资产轮动';
+function AssetRotationStrategy({ top1 = false, daily = false }: { top1?: boolean; daily?: boolean }) {
+  const strategy: AssetStrategyId = daily ? top1 ? 'asset-rotation-daily-top1' : 'asset-rotation-daily' : top1 ? 'asset-rotation-top1' : 'asset-rotation';
+  const strategyName = daily ? `全球大类资产日度轮动（${top1 ? '只持第 1 名' : '保持前 2 名'}）` : top1 ? '全球大类资产轮动（只持第 1 名）' : '全球大类资产轮动';
   const endpoint = `/api/strategy/${strategy}`;
   const [snapshot, setSnapshot] = useState<RotationResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -2197,7 +2206,7 @@ function AssetRotationStrategy({ top1 = false }: { top1?: boolean }) {
     setPendingRemoval(null);
     void updatePool('remove', market).catch(() => undefined);
   }, [pendingRemoval, updatePool]);
-  if (loading && !snapshot) return <section className="data-state"><RefreshCw className="spin-icon" size={24} /><strong>正在计算{strategyName}</strong><span>读取标的池 ETF 前复权日线，计算 20 日涨幅、MA28 与周度持仓。</span></section>;
+  if (loading && !snapshot) return <section className="data-state"><RefreshCw className="spin-icon" size={24} /><strong>正在计算{strategyName}</strong><span>读取标的池 ETF 前复权日线，计算 20 日涨幅、MA28 与{daily ? '日度' : '周度'}持仓。</span></section>;
   if (error && !snapshot) return <section className="data-state error-state"><AlertTriangle size={26} /><strong>{strategyName}加载失败</strong><span>{error}</span><button className="text-button" onClick={() => void loadSnapshot(true)}><RefreshCw size={15} />重新加载</button></section>;
   return snapshot ? <>
     {error && <div className="data-warning"><AlertTriangle size={17} /><span>刷新失败，继续显示上次成功数据：{error}</span></div>}
@@ -2221,6 +2230,7 @@ function AssetRotationStrategy({ top1 = false }: { top1?: boolean }) {
       onRemoveMarket={setPendingRemoval}
       onReplaceCombination={replacePool}
       variant={top1 ? 'asset-top1' : 'asset'}
+      dailyAsset={daily}
       refreshing={loading || poolUpdating || poolCalculating}
       onRefresh={() => void loadSnapshot(true)}
     />
@@ -3949,7 +3959,7 @@ export default function App() {
   };
 
   const openStrategy = (next: StrategyId) => {
-    const group: StrategyGroupId = next === 'rotation' || next === 'asset-rotation' || next === 'asset-rotation-top1' || next === 'dual-etf' || next === 'industry-ma20' ? 'index' : 'stock';
+    const group: StrategyGroupId = next === 'rotation' || next.startsWith('asset-rotation') || next === 'dual-etf' || next === 'industry-ma20' ? 'index' : 'stock';
     setExpandedStrategyGroups((current) => current.has(group) ? current : new Set(current).add(group));
     openWorkspaceTab(strategyWorkspaceTabs[next]);
   };
@@ -4020,7 +4030,7 @@ export default function App() {
           <div className="strategy-menu-title"><span>策略菜单</span><Settings2 size={14} /></div>
           <section className="strategy-group">
             <button className="strategy-group-toggle" type="button" aria-expanded={expandedStrategyGroups.has('index')} aria-controls="index-strategy-menu" onClick={() => toggleStrategyGroup('index')}>
-              <span><BarChart3 size={15} /><strong>指数策略</strong><small>5</small></span>
+              <span><BarChart3 size={15} /><strong>指数策略</strong><small>7</small></span>
               <ChevronRight className={expandedStrategyGroups.has('index') ? 'is-open' : ''} size={15} />
             </button>
             <div id="index-strategy-menu" className="strategy-submenu" hidden={!expandedStrategyGroups.has('index')}>
@@ -4037,6 +4047,16 @@ export default function App() {
               <button className={view === 'strategy' && strategyId === 'asset-rotation-top1' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation-top1')}>
                 <span className="strategy-icon"><GitMerge size={16} /></span>
                 <span><strong>全球大类资产轮动（只持第1名）</strong><small>20日涨幅 · MA28 · 周度轮换</small></span>
+                <span className="live-dot" />
+              </button>
+              <button className={view === 'strategy' && strategyId === 'asset-rotation-daily-top1' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation-daily-top1')}>
+                <span className="strategy-icon"><GitMerge size={16} /></span>
+                <span><strong>全球大类资产日度轮动（只持第1名）</strong><small>每日 · 只持第1名</small></span>
+                <span className="live-dot" />
+              </button>
+              <button className={view === 'strategy' && strategyId === 'asset-rotation-daily' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation-daily')}>
+                <span className="strategy-icon"><GitMerge size={16} /></span>
+                <span><strong>全球大类资产日度轮动（保持前2名）</strong><small>每日 · 保持前2名</small></span>
                 <span className="live-dot" />
               </button>
               <button className={view === 'strategy' && strategyId === 'industry-ma20' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('industry-ma20')}>
@@ -4159,6 +4179,8 @@ export default function App() {
           />}
           {tab.id === 'strategy:asset-rotation' && <AssetRotationStrategy />}
           {tab.id === 'strategy:asset-rotation-top1' && <AssetRotationStrategy top1 />}
+          {tab.id === 'strategy:asset-rotation-daily-top1' && <AssetRotationStrategy top1 daily />}
+          {tab.id === 'strategy:asset-rotation-daily' && <AssetRotationStrategy daily />}
           {tab.id === 'strategy:dual-etf' && <DualEtfStrategy />}
           {tab.id === 'strategy:industry-ma20' && <IndustryMa20Strategy />}
           {tab.id === 'strategy:macd' && <MacdConfluenceStrategy />}

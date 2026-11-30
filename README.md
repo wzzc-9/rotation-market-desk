@@ -62,6 +62,8 @@ GitHub Pages 必须通过 HTTPS 访问 API，因此请为服务器准备一个�
 
 服务器已有其他服务占用 80 端口且暂时没有域名时，可使用 `docker-compose.server.yml` 以前后端同源方式部署在 `http://服务器公网IP:8080`。前端由 `web` 容器提供，`/api` 自动代理至 `api` 容器，因此不需要 Render、GitHub Pages 或 CORS 配置。请在云服务器安全组和本机防火墙中放行 TCP 8080。
 
+Docker 前端默认使用相对路径（`VITE_BASE_URL=./`、`VITE_API_BASE_URL=.`），同一份构建可同时通过 `http://服务器公网IP:8080/` 和反向代理子路径 `http://服务器公网IP/rotation-market-desk/` 访问。子路径入口应将整个路径前缀转发并去除，且页面地址须以 `/` 结尾；现有入口已将 `/rotation-market-desk` 重定向到 `/rotation-market-desk/`。请勿将资源和接口路径强制设为 `/`，否则子路径页面会请求服务器根目录，误入同服务器的其他项目。
+
 无域名地址只能使用 HTTP，不能作为 HTTPS GitHub Pages 的 API 地址；应直接访问服务器上的前端地址。将来配置域名和 TLS 后，可将前端重新切回 GitHub Pages 或继续使用服务器前端。
 
 ## 接口
@@ -112,6 +114,10 @@ GitHub Pages 必须通过 HTTPS 访问 API，因此请为服务器准备一个�
 - 日线、历史行情、分时和交易日查询共用双入口自动切换：优先使用 `proxy.finance.qq.com/ifzqgtimg/`，遇到 HTTP 501、超时或无效响应时自动尝试 `web.ifzq.gtimg.cn`。失败入口冷却 60 秒，期间优先请求可用入口；行情参数和前复权口径保持一致。两个入口均失败时明确报错。
 - 三个指数策略的标的池均存储在 MySQL，页面支持按名称或代码搜索、加入和移出 ETF
 - 全球大类资产轮动规则：每周按 20 日涨幅排名；第 1 名且站上 MA28 买入，持仓跌出前 2 或跌破 MA28 时卖出或切换，全部不满足时空仓
+- 新增两个独立日度版本：`asset-rotation-daily-top1`（只持第 1 名）与 `asset-rotation-daily`（允许持仓保持前 2 名）。每个交易日收盘检查 20 日涨幅排名与 MA28，买入仍选择第 1 名；收盘信号承接下一交易日收益，休市日跳过。
+- 日度版本盘中可刷新最新报价，但交易节点和组合排名只使用已收盘行情；沿用行情结算缓冲，15:05 后才确认当日收盘数据。
+- 日度版本分别从对应的周度版本复制初始轮动池和组合池，此后独立保存、增删和重新计算；首次打开时计算自己的回测及全组合排名，周度结果不作为日度结果复用。日度版本同样支持保存标的池、筛选排序、替换组合、收益曲线和交易节点。
+- 新接口使用 `/api/strategy/asset-rotation-daily-top1` 与 `/api/strategy/asset-rotation-daily`，其 `/symbols`、`/recalculate`、`/combinations`、`/combinations/symbols`、`/combinations/recalculate`、`/saved-pools` 与现有周度接口操作一致。
 - 全球大类资产策略的标的池、ETF 历史行情、近 10 年回测和年度操作节点均存储在 MySQL；可运行 `pnpm run history:asset:download` 更新历史，运行 `pnpm run backtest:asset` 复算
 - 策略 2 全组合结果拆分存储在 `combination_runs` 与 `combination_results`；候选全集取自数据库历史行情，完整枚举 3 只以上组合；运行 `pnpm run optimize:asset` 可在临时目录重新计算并原子切换生效版本
 - 宽基 20 日动量轮动策略的动态标的池、独立组合池、历史行情、回测和年度操作节点均存储在 MySQL；运行 `pnpm run optimize:rotation` 可重新计算全组合排名
@@ -124,6 +130,8 @@ GitHub Pages 必须通过 HTTPS 访问 API，因此请为服务器准备一个�
 - ETF 轮动、实时价格和分时图继续使用原有腾讯证券公开行情，不受个股日线数据源切换影响
 - 收盘后自动计算默认在北京时间 `15:15` 执行，可通过 `AUTO_CALCULATION_ENABLED` 和 `AUTO_CALCULATION_TIME` 调整；周末、交易所休市日自动跳过
 - 个股策略、宽基 ETF、行业 ETF 和双 ETF 在每个交易日顺序计算；全球大类资产 ETF 轮动及只持第 1 名版本仅在周五收盘后计算
+- 两个新增的全球大类资产日度轮动版本也加入每日收盘任务，继续按交易日顺序执行。
+
 - 自动任务的最近运行状态可通过 `GET /api/automation/after-close` 查询；状态和每项计算结果保存在 MySQL，服务重启后会补跑当日未完成项目
 - MACD 系列策略快照存储在 MySQL；指定历史交易日记录不存在时自动计算并保存
 - 量价三信号、5 日线回踩共振和多空趋势多点快照均存储在 MySQL
@@ -131,5 +139,12 @@ GitHub Pages 必须通过 HTTPS 访问 API，因此请为服务器准备一个�
 - 价格类型：前复权日线
 - 信号时点：收盘后
 - 历史回测：本地保存的 2015—2025 年前复权数据
+
+日度轮动的离线验证（使用合成行情、内存存储，不连接 `.env.local` 中的数据库）：
+
+```powershell
+node --import tsx --test server/asset-rotation.test.ts
+node --import tsx --experimental-test-module-mocks --test server/daily-asset-routes.test.ts server/daily-asset-scheduler.test.ts
+```
 
 公开网页行情接口可能限流或调整。正式交易应更换为具备授权和稳定服务协议的行情供应商。

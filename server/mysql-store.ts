@@ -4,10 +4,11 @@ import { relative, resolve } from 'node:path';
 import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql2/promise';
 import { createRelationalSchema, deleteRelationalObject, loadRelationalObjects, loadStrategyPoolResultObjects, migrateLegacyDocuments, persistRelationalObject, relationalSchemaComments } from './relational-store.js';
 import { strategyPoolHash } from './pool-cache.js';
+import { dailyAssetSettings, dailyAssetStrategies, isDailyAssetStrategy, type DailyAssetStrategy } from './asset-rotation-settings.js';
 
-type CombinationStrategy = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'industry-ma20';
+type CombinationStrategy = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | DailyAssetStrategy | 'industry-ma20';
 
-export type MysqlSavedPoolStrategy = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'industry-ma20';
+export type MysqlSavedPoolStrategy = CombinationStrategy;
 
 export type MysqlSavedRotationPool = {
   id: number;
@@ -521,6 +522,25 @@ async function ensureAssetRotationTop1Defaults(connection: Pool, objects: Map<st
   return rotationPoolCreated || combinationPoolCreated;
 }
 
+export async function ensureDailyAssetDefaults(connection: Pool, objects: Map<string, string>) {
+  let created = false;
+  for (const strategy of dailyAssetStrategies) {
+    for (const file of ['config.json', 'combination-config.json']) {
+      const targetKey = `data/${strategy}/${file}`;
+      if (objects.has(targetKey)) continue;
+      const sourceKey = `data/${dailyAssetSettings[strategy].source}/${file}`;
+      const source = objects.get(sourceKey);
+      if (!source) throw new Error(`无法初始化${dailyAssetSettings[strategy].label}：缺少 ${sourceKey}`);
+      const parsed = JSON.parse(source);
+      const minimumSize = file === 'combination-config.json' ? 3 : 2;
+      if (!Array.isArray(parsed.symbols) || parsed.symbols.length < minimumSize) throw new Error(`源标的池配置无效：${sourceKey}`);
+      await persistRelationalObject(connection, targetKey, `${JSON.stringify({ ...parsed, _comment: `${dailyAssetSettings[strategy].label}独立标的池`, version: 1, updatedAt: new Date().toISOString() }, null, 2)}\n`);
+      created = true;
+    }
+  }
+  return created;
+}
+
 export async function initializeMysqlStore() {
   if (initialized) return Boolean(pool);
   initialized = true;
@@ -549,6 +569,7 @@ export async function initializeMysqlStore() {
   await ensureIndustryMa20Defaults(pool);
   let objects = await loadRelationalObjects(pool);
   if (await ensureAssetRotationTop1Defaults(pool, objects)) objects = await loadRelationalObjects(pool);
+  if (await ensureDailyAssetDefaults(pool, objects)) objects = await loadRelationalObjects(pool);
   for (const [key, content] of objects) objectCache.set(key, content);
   return true;
 }
@@ -740,7 +761,7 @@ export async function replaceMysqlObjects(objects: Array<{ path: string; content
 }
 
 export async function activateMysqlStrategyPoolCache(
-  strategy: 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'dual-etf' | 'industry-ma20',
+  strategy: 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | DailyAssetStrategy | 'dual-etf' | 'industry-ma20',
   symbols: Array<{ code: string }>,
   configPath: string,
   configContent: string,
@@ -795,6 +816,7 @@ export async function flushMysqlWrites() {
 }
 
 function normalizeSavedPoolStrategy(strategy: string): MysqlSavedPoolStrategy {
+  if (isDailyAssetStrategy(strategy)) return strategy;
   if (strategy === 'rotation' || strategy === 'asset-rotation' || strategy === 'asset-rotation-top1' || strategy === 'industry-ma20') return strategy;
   throw new Error('该策略不支持保存轮动标的池');
 }

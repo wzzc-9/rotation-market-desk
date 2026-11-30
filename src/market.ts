@@ -1,4 +1,5 @@
 export type MarketCategory = 'A股宽基' | '海外指数' | '商品' | '债券';
+export type AssetStrategyId = 'asset-rotation' | 'asset-rotation-top1' | 'asset-rotation-daily' | 'asset-rotation-daily-top1';
 
 export type EtfSearchResult = {
   marketCode: string;
@@ -9,7 +10,7 @@ export type EtfSearchResult = {
 
 export type SavedRotationPool = {
   id: number;
-  strategy: 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'industry-ma20';
+  strategy: 'rotation' | AssetStrategyId | 'industry-ma20';
   name: string;
   createdAt: string;
   updatedAt: string;
@@ -23,7 +24,7 @@ export type SavedRotationPool = {
 
 export type RotationBacktestResponse = {
   version: string;
-  strategy: 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'dual-etf' | 'industry-ma20';
+  strategy: 'rotation' | AssetStrategyId | 'dual-etf' | 'industry-ma20';
   configVersion: number;
   generatedAt: string;
   period: { start: string; end: string };

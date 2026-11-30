@@ -4,6 +4,7 @@ import {
   getAssetRotationTop1Snapshot,
   getBullPointSnapshot,
   getDualEtfSnapshot,
+  getDailyAssetRotationSnapshot,
   getIndustryMa20Snapshot,
   getKdjTurningPointSnapshot,
   getMacdConfluenceSnapshot,
@@ -158,6 +159,8 @@ function dailyTasks(date: string): CalculationTask[] {
     { id: 'rotation', label: '宽基 ETF 动量轮动（日度）', run: () => getRotationSnapshot(true) },
     { id: 'industry-ma20', label: '行业 ETF MA20（日度）', run: () => getIndustryMa20Snapshot(true) },
     { id: 'dual-etf', label: '双 ETF 动量轮动（日度）', run: () => getDualEtfSnapshot(true) },
+    { id: 'asset-rotation-daily-top1', label: '全球大类资产 ETF 日度轮动（只持第 1 名）', run: () => getDailyAssetRotationSnapshot('asset-rotation-daily-top1', true) },
+    { id: 'asset-rotation-daily', label: '全球大类资产 ETF 日度轮动（保持前 2 名）', run: () => getDailyAssetRotationSnapshot('asset-rotation-daily', true) },
   ];
 }
 

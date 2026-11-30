@@ -6,6 +6,7 @@ const projectRoot = path.resolve(process.env.ROTATION_CALCULATION_ROOT);
 const strategyDirectoryName = process.env.ASSET_ROTATION_DIRECTORY || 'asset-rotation';
 const strategy = process.env.ASSET_ROTATION_STRATEGY || 'asset-rotation';
 const holdRankLimit = Math.max(1, Number(process.env.ASSET_ROTATION_HOLD_RANK_LIMIT || 2));
+const frequency = process.env.ASSET_ROTATION_FREQUENCY === 'daily' ? 'daily' : 'weekly';
 const combinationsVersion = process.env.ASSET_ROTATION_COMBINATIONS_VERSION || 'asset-rotation-combinations-weekly-v7';
 const strategyDirectory = path.join(projectRoot, 'data', strategyDirectoryName);
 const historyDirectory = path.join(strategyDirectory, 'history');
@@ -138,6 +139,7 @@ for (const file of historyFiles) {
 
 const dates = [...allDates].sort();
 const reviewDates = new Set(dates.filter((date, index) => {
+  if (frequency === 'daily') return true;
   const day = new Date(`${date}T00:00:00Z`).getUTCDay();
   if (day === 5) return true;
   const nextDate = dates[index + 1];
@@ -261,7 +263,11 @@ for (let mask = 1; mask < 2 ** universe.length; mask += 1) {
   const tenYear = simulate(codes, combinationTenYearDates, initialPosition, tenYearPreviousDate, fiveYearStart, 252);
   const earlyFiveYearReturn = (tenYear.capturedValue - 1) * 100;
   const fiveYearReturn = (tenYear.value / tenYear.capturedValue - 1) * 100;
-  const current = simulate(codes, combinationCurrentYearDates, tenYear.holding, previousYearDate);
+  // 仅在区间相接时复用期末持仓，避免把另一区间的期末信号当成年初持仓。
+  const currentInitialPosition = previousYearDate === combinationTenYearDates.at(-1)
+    ? tenYear.holding
+    : positionBefore(codes, combinationCurrentYearDates[0]);
+  const current = simulate(codes, combinationCurrentYearDates, currentInitialPosition, previousYearDate);
   combinations.push({
     id: codes.join('-'),
     size,
@@ -327,7 +333,7 @@ const result = {
   strategy,
   generatedAt: new Date().toISOString(),
   rule: {
-    frequency: 'weekly',
+    frequency,
     initialPosition: 'previous-year-end-signal',
     momentumPeriod: 20,
     movingAveragePeriod: 28,

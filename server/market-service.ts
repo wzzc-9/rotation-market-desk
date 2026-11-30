@@ -7,10 +7,11 @@ import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { DuckDBInstance } from '@duckdb/node-api';
 import { fetchTencentMarketJson } from '../scripts/tencent-market.cjs';
+import { dailyAssetEnvironment, dailyAssetSettings, dailyAssetStrategies, isDailyAssetStrategy, type AssetStrategy, type DailyAssetStrategy } from './asset-rotation-settings.js';
 import { activateMysqlStrategyPoolCache, flushMysqlWrites, getMysqlCombinationPage, getMysqlEtfDailyPriceHistories, getMysqlEtfs, importCombinationFile, isMysqlEnabled, listMysqlObjects, queueMysqlObjectDelete, queueMysqlObjectWrite, readMysqlObject, replaceMysqlObjects, upsertMysqlEtfDailyPrices } from './mysql-store.js';
 
 export type MarketCategory = 'A股宽基' | '海外指数' | '商品' | '债券';
-type IndexStrategy = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'dual-etf' | 'industry-ma20';
+type IndexStrategy = 'rotation' | AssetStrategy | 'dual-etf' | 'industry-ma20';
 
 type SymbolConfig = {
   marketCode: string;
@@ -109,7 +110,7 @@ type AssetRotationScoring = {
 
 export type AssetRotationCombinations = {
   version: string;
-  strategy: 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | 'industry-ma20';
+  strategy: 'rotation' | AssetStrategy | 'industry-ma20';
   generatedAt: string;
   periods: {
     tenYear: { start: string; end: string };
@@ -517,6 +518,58 @@ const bullPointScansInFlight = new Map<string, Promise<BullPointSnapshot>>();
 const historyCache = new Map<string, { value: MarketHistory; cachedAt: number }>();
 const tradingDateCache = new Map<string, string>();
 
+const dailyAssetStates = Object.fromEntries(dailyAssetStrategies.map(strategy => {
+  const directory = resolve(process.cwd(), 'data', strategy);
+  return [strategy, {
+    configPath: resolve(directory, 'config.json'),
+    pendingPath: resolve(directory, 'pending-config.json'),
+    combinationConfigPath: resolve(directory, 'combination-config.json'),
+    combinationPendingPath: resolve(directory, 'combination-pending-config.json'),
+    backtestPath: resolve(directory, 'backtest.json'),
+    combinationsPath: resolve(directory, 'combinations.json'),
+    historyDirectory: resolve(directory, 'history'),
+    yearDirectory: resolve(directory, 'year-performance'),
+    snapshot: null as RotationSnapshot | null,
+    cachedAt: 0,
+    poolUpdating: false,
+    combinationUpdating: false,
+    combinationCalculation: null as Promise<AssetRotationPoolDraft> | null,
+  }];
+})) as Record<DailyAssetStrategy, {
+  configPath: string; pendingPath: string; combinationConfigPath: string; combinationPendingPath: string;
+  backtestPath: string; combinationsPath: string; historyDirectory: string; yearDirectory: string;
+  snapshot: RotationSnapshot | null; cachedAt: number; poolUpdating: boolean; combinationUpdating: boolean;
+  combinationCalculation: Promise<AssetRotationPoolDraft> | null;
+}>;
+
+function readDailyAssetConfig(strategy: DailyAssetStrategy, combination = false, pending = false) {
+  const state = dailyAssetStates[strategy];
+  const path = combination ? pending ? state.combinationPendingPath : state.combinationConfigPath : pending ? state.pendingPath : state.configPath;
+  return readStrategyConfig(path, dailyAssetSettings[strategy].label);
+}
+
+function dailyAssetPoolDraft(strategy: DailyAssetStrategy, combination = false): AssetRotationPoolDraft {
+  const state = dailyAssetStates[strategy];
+  const active = readDailyAssetConfig(strategy, combination);
+  const pendingPath = combination ? state.combinationPendingPath : state.pendingPath;
+  const pending = storedFileExists(pendingPath) ? readDailyAssetConfig(strategy, combination, true) : null;
+  const dirty = Boolean(pending && !sameSymbolSet(active.symbols, pending.symbols));
+  const current = dirty ? pending! : active;
+  return { dirty, activeVersion: active.version, version: current.version, updatedAt: current.updatedAt, symbols: current.symbols };
+}
+
+function writeDailyAssetPoolDraft(strategy: DailyAssetStrategy, config: AssetRotationConfig, combination = false) {
+  const state = dailyAssetStates[strategy];
+  const active = readDailyAssetConfig(strategy, combination);
+  const pendingPath = combination ? state.combinationPendingPath : state.pendingPath;
+  if (sameSymbolSet(active.symbols, config.symbols)) {
+    if (storedFileExists(pendingPath)) deleteStoredFile(pendingPath);
+  } else {
+    writeStrategyConfig(pendingPath, config);
+  }
+  return dailyAssetPoolDraft(strategy, combination);
+}
+
 const round = (value: number, digits = 3) => Number(value.toFixed(digits));
 
 function isMarketCategory(value: unknown): value is MarketCategory {
@@ -922,6 +975,7 @@ function writeStrategyConfig(path: string, config: AssetRotationConfig) {
 }
 
 function strategyBacktestVersion(strategy: IndexStrategy) {
+  if (isDailyAssetStrategy(strategy)) return dailyAssetEnvironment(strategy).ASSET_ROTATION_BACKTEST_VERSION;
   return strategy === 'asset-rotation'
     ? 'asset-rotation-return20-ma28-weekly-v2'
     : strategy === 'asset-rotation-top1'
@@ -1004,7 +1058,7 @@ function writeRotationYearPerformance(
   provider: string,
   calculatedAt: string,
 ) {
-  const directory = strategy === 'asset-rotation'
+  const directory = isDailyAssetStrategy(strategy) ? dailyAssetStates[strategy].yearDirectory : strategy === 'asset-rotation'
     ? assetRotationYearPerformanceDirectory
     : strategy === 'asset-rotation-top1'
       ? assetRotationTop1YearPerformanceDirectory
@@ -1013,7 +1067,7 @@ function writeRotationYearPerformance(
       : strategy === 'industry-ma20'
         ? industryMa20YearPerformanceDirectory
       : rotationYearPerformanceDirectory;
-  const strategyConfig = strategy === 'asset-rotation'
+  const strategyConfig = isDailyAssetStrategy(strategy) ? readDailyAssetConfig(strategy) : strategy === 'asset-rotation'
     ? readAssetRotationConfig()
     : strategy === 'asset-rotation-top1'
       ? readAssetRotationTop1Config()
@@ -1024,7 +1078,7 @@ function writeRotationYearPerformance(
       : readRotationConfig();
   const path = resolve(directory, `${performance.year}.json`);
   const record = {
-    version: strategy === 'asset-rotation'
+    version: isDailyAssetStrategy(strategy) ? `${strategy}-year-performance-v1` : strategy === 'asset-rotation'
       ? 'asset-rotation-year-performance-v5'
       : strategy === 'asset-rotation-top1'
         ? 'asset-rotation-top1-year-performance-v1'
@@ -1044,7 +1098,7 @@ function writeRotationYearPerformance(
 }
 
 function readRotationYearPerformance(strategy: IndexStrategy, year: number) {
-  const directory = strategy === 'asset-rotation'
+  const directory = isDailyAssetStrategy(strategy) ? dailyAssetStates[strategy].yearDirectory : strategy === 'asset-rotation'
     ? assetRotationYearPerformanceDirectory
     : strategy === 'asset-rotation-top1'
       ? assetRotationTop1YearPerformanceDirectory
@@ -1057,7 +1111,7 @@ function readRotationYearPerformance(strategy: IndexStrategy, year: number) {
   if (!storedFileExists(path)) return null;
   try {
     const record = JSON.parse(readStoredText(path)) as RotationYearPerformance & { strategy?: string; version?: string; configVersion?: number; symbols?: SymbolConfig[] };
-    const expectedVersion = strategy === 'asset-rotation'
+    const expectedVersion = isDailyAssetStrategy(strategy) ? `${strategy}-year-performance-v1` : strategy === 'asset-rotation'
       ? 'asset-rotation-year-performance-v5'
       : strategy === 'asset-rotation-top1'
         ? 'asset-rotation-top1-year-performance-v1'
@@ -1066,7 +1120,7 @@ function readRotationYearPerformance(strategy: IndexStrategy, year: number) {
         : strategy === 'industry-ma20'
           ? 'industry-ma20-year-performance-v1'
         : 'rotation-year-performance-v5';
-    const expectedConfig = strategy === 'asset-rotation'
+    const expectedConfig = isDailyAssetStrategy(strategy) ? readDailyAssetConfig(strategy) : strategy === 'asset-rotation'
       ? readAssetRotationConfig()
       : strategy === 'asset-rotation-top1'
         ? readAssetRotationTop1Config()
@@ -2323,7 +2377,7 @@ function isCompletedTradingDay(quoteDate: string, now = new Date()) {
   return quoteDate === shanghai.date && shanghai.minutes >= 15 * 60 + 5;
 }
 
-function calculateAssetRotationYearPerformance(markets: Awaited<ReturnType<typeof fetchSymbol>>[], holdRankLimit = 2): RotationYearPerformance {
+export function calculateAssetRotationYearPerformance(markets: Awaited<ReturnType<typeof fetchSymbol>>[], holdRankLimit = 2, frequency: 'weekly' | 'daily' = 'weekly'): RotationYearPerformance {
   const names = new Map(markets.map((market) => [market.code, market.name]));
   const closes = new Map(markets.map((market) => [
     market.code,
@@ -2349,6 +2403,7 @@ function calculateAssetRotationYearPerformance(markets: Awaited<ReturnType<typeo
   const yearStart = `${year}-01-01`;
   const yearDates = dates.filter((date) => date >= yearStart);
   const reviewDates = new Set(dates.filter((date, index) => {
+    if (frequency === 'daily') return true;
     const day = new Date(`${date}T00:00:00Z`).getUTCDay();
     if (day === 5) return true;
     const nextDate = dates[index + 1];
@@ -2433,7 +2488,7 @@ function calculateAssetRotationYearPerformance(markets: Awaited<ReturnType<typeo
 }
 
 function getSymbol(code: string) {
-  const symbol = [...readRotationConfig().symbols, ...readAssetRotationConfig().symbols, ...readAssetRotationTop1Config().symbols, ...readDualEtfConfig().symbols, ...readIndustryMa20Config().symbols].find((item) => item.code === code);
+  const symbol = [...readRotationConfig().symbols, ...readAssetRotationConfig().symbols, ...readAssetRotationTop1Config().symbols, ...dailyAssetStrategies.flatMap(strategy => readDailyAssetConfig(strategy).symbols), ...readDualEtfConfig().symbols, ...readIndustryMa20Config().symbols].find((item) => item.code === code);
   if (symbol) return symbol;
   if (/^[03]\d{5}$/.test(code)) return { marketCode: `sz${code}`, code, name: code, category: 'A股宽基' as const };
   if (/^6\d{5}$/.test(code)) return { marketCode: `sh${code}`, code, name: code, category: 'A股宽基' as const };
@@ -2559,18 +2614,112 @@ export async function searchEtfs(query: string): Promise<EtfSearchResult[]> {
   return [...new Map(results.map((item) => [item.code, item])).values()].slice(0, 12);
 }
 
+export async function updateDailyAssetPool(strategy: DailyAssetStrategy, action: 'add' | 'remove', code: string, combination = false) {
+  const state = dailyAssetStates[strategy];
+  const lock = combination ? 'combinationUpdating' : 'poolUpdating';
+  if (state[lock]) throw new Error('标的池正在更新，请稍后再试');
+  const normalizedCode = code.trim();
+  if (!/^\d{6}$/.test(normalizedCode)) throw new Error('ETF 代码必须为 6 位数字');
+  state[lock] = true;
+  try {
+    const pendingPath = combination ? state.combinationPendingPath : state.pendingPath;
+    const current = readDailyAssetConfig(strategy, combination, storedFileExists(pendingPath));
+    const config = await (combination ? nextAssetCombinationConfig : nextRotationConfig)(current, action, normalizedCode);
+    const draft = writeDailyAssetPoolDraft(strategy, config, combination);
+    await flushMysqlWrites();
+    return draft;
+  } finally { state[lock] = false; }
+}
+
+export async function replaceDailyAssetPool(strategy: DailyAssetStrategy, codes: string[]) {
+  const state = dailyAssetStates[strategy];
+  if (state.poolUpdating) throw new Error('标的池正在更新，请稍后再试');
+  const normalizedCodes = [...new Set(codes.map(code => String(code).trim()))];
+  if (normalizedCodes.length < 2 || normalizedCodes.length > 20) throw new Error('轮动标的池需包含 2 至 20 只 ETF');
+  if (normalizedCodes.some(code => !/^\d{6}$/.test(code))) throw new Error('ETF 代码必须为 6 位数字');
+  state.poolUpdating = true;
+  try {
+    const symbols = await resolveRotationPoolSymbols(normalizedCodes);
+    const current = readDailyAssetConfig(strategy, false, storedFileExists(state.pendingPath));
+    const draft = writeDailyAssetPoolDraft(strategy, { version: current.version + 1, updatedAt: new Date().toISOString(), symbols });
+    await flushMysqlWrites();
+    return draft;
+  } finally { state.poolUpdating = false; }
+}
+
+export async function recalculateDailyAssetPool(strategy: DailyAssetStrategy) {
+  const state = dailyAssetStates[strategy];
+  if (state.poolUpdating) throw new Error('标的池正在更新，请稍后再试');
+  state.poolUpdating = true;
+  try {
+    const config = readDailyAssetConfig(strategy, false, storedFileExists(state.pendingPath));
+    const snapshot = await rebuildRotationPool(strategy, config);
+    if (storedFileExists(state.pendingPath)) deleteStoredFile(state.pendingPath);
+    await flushMysqlWrites();
+    return { ...snapshot, poolDraft: dailyAssetPoolDraft(strategy) };
+  } finally { state.poolUpdating = false; }
+}
+
+export function recalculateDailyAssetCombinations(strategy: DailyAssetStrategy): Promise<AssetRotationPoolDraft> {
+  const state = dailyAssetStates[strategy];
+  if (state.combinationCalculation) return state.combinationCalculation;
+  if (state.combinationUpdating) throw new Error('组合池正在更新，请稍后再试');
+  const calculation = calculateDailyAssetCombinations(strategy);
+  state.combinationCalculation = calculation;
+  const clear = () => { if (state.combinationCalculation === calculation) state.combinationCalculation = null; };
+  void calculation.then(clear, clear);
+  return calculation;
+}
+
+async function calculateDailyAssetCombinations(strategy: DailyAssetStrategy) {
+  const state = dailyAssetStates[strategy];
+  state.combinationUpdating = true;
+  let workspaceRoot: string | undefined;
+  try {
+    const config = readDailyAssetConfig(strategy, true, storedFileExists(state.combinationPendingPath));
+    workspaceRoot = createCalculationWorkspace();
+    writeCalculationText(workspaceRoot, state.combinationConfigPath, strategyConfigText(state.combinationConfigPath, config));
+    await prepareCombinationHistory(config, workspaceRoot, state.historyDirectory, 28, true);
+    await execFileAsync(process.execPath, [resolve(process.cwd(), 'scripts', 'optimize-asset-rotation.cjs')], {
+      cwd: process.cwd(),
+      env: { ...process.env, ...dailyAssetEnvironment(strategy), ROTATION_CALCULATION_ROOT: workspaceRoot },
+      timeout: 900_000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const documents = calculationArtifacts(workspaceRoot, [state.combinationConfigPath]);
+    await importCombinationFile(calculationPath(workspaceRoot, state.combinationsPath), strategy, undefined, documents);
+    if (storedFileExists(state.combinationPendingPath)) deleteStoredFile(state.combinationPendingPath);
+    await flushMysqlWrites();
+    return dailyAssetPoolDraft(strategy, true);
+  } finally {
+    if (workspaceRoot) removeCalculationWorkspace(workspaceRoot);
+    state.combinationUpdating = false;
+  }
+}
+
+export async function getDailyAssetCombinations(strategy: DailyAssetStrategy, sort: AssetRotationCombinationSort, direction: AssetRotationCombinationDirection, page: number, pageSize: number, filters: AssetRotationCombinationFilters = {}) {
+  let result = await getMysqlCombinationPage(strategy, sort, direction, page, pageSize, filters);
+  if (!result) {
+    await recalculateDailyAssetCombinations(strategy);
+    result = await getMysqlCombinationPage(strategy, sort, direction, page, pageSize, filters);
+  }
+  if (!result) throw new Error('MySQL 中缺少日度轮动组合排名数据');
+  return { ...result, poolDraft: dailyAssetPoolDraft(strategy, true) };
+}
+
 async function rebuildRotationPool(strategy: IndexStrategy, config: AssetRotationConfig): Promise<RotationSnapshot> {
+  const dailyState = isDailyAssetStrategy(strategy) ? dailyAssetStates[strategy] : null;
   const isAssetTop1 = strategy === 'asset-rotation-top1';
-  const isAsset = strategy === 'asset-rotation' || isAssetTop1;
+  const isAsset = strategy === 'asset-rotation' || isAssetTop1 || Boolean(dailyState);
   const isDual = strategy === 'dual-etf';
   const isIndustry = strategy === 'industry-ma20';
-  const configPath = isAssetTop1 ? assetRotationTop1ConfigPath : isAsset ? assetRotationConfigPath : isDual ? dualEtfConfigPath : isIndustry ? industryMa20ConfigPath : rotationConfigPath;
-  const backtestPath = isAssetTop1 ? assetRotationTop1BacktestPath : isAsset ? assetRotationBacktestPath : isDual ? dualEtfBacktestPath : isIndustry ? industryMa20BacktestPath : rotationBacktestPath;
-  const historyDirectory = isAssetTop1 ? assetRotationTop1HistoryDirectory : isAsset ? assetRotationHistoryDirectory : isDual ? dualEtfHistoryDirectory : isIndustry ? industryMa20HistoryDirectory : rotationHistoryDirectory;
+  const configPath = dailyState?.configPath ?? (isAssetTop1 ? assetRotationTop1ConfigPath : isAsset ? assetRotationConfigPath : isDual ? dualEtfConfigPath : isIndustry ? industryMa20ConfigPath : rotationConfigPath);
+  const backtestPath = dailyState?.backtestPath ?? (isAssetTop1 ? assetRotationTop1BacktestPath : isAsset ? assetRotationBacktestPath : isDual ? dualEtfBacktestPath : isIndustry ? industryMa20BacktestPath : rotationBacktestPath);
+  const historyDirectory = dailyState?.historyDirectory ?? (isAssetTop1 ? assetRotationTop1HistoryDirectory : isAsset ? assetRotationHistoryDirectory : isDual ? dualEtfHistoryDirectory : isIndustry ? industryMa20HistoryDirectory : rotationHistoryDirectory);
   const downloadScript = isAsset ? 'download-asset-rotation-history.cjs' : isDual ? 'download-dual-etf-history.cjs' : isIndustry ? 'download-industry-ma20-history.cjs' : 'download-history.cjs';
   const backtestScript = isAsset ? 'backtest-asset-rotation.cjs' : isDual ? 'backtest-dual-etf.cjs' : isIndustry ? 'backtest-industry-ma20.cjs' : 'backtest.cjs';
   const onlyMissingKey = isAsset ? 'ASSET_ROTATION_ONLY_MISSING' : isDual ? 'DUAL_ETF_ONLY_MISSING' : isIndustry ? 'INDUSTRY_MA20_ONLY_MISSING' : 'ROTATION_ONLY_MISSING';
-  const assetTop1Environment = isAssetTop1 ? {
+  const assetTop1Environment = isDailyAssetStrategy(strategy) ? dailyAssetEnvironment(strategy) : isAssetTop1 ? {
     ASSET_ROTATION_DIRECTORY: 'asset-rotation-top1',
     ASSET_ROTATION_STRATEGY: 'asset-rotation-top1',
     ASSET_ROTATION_HOLD_RANK_LIMIT: '1',
@@ -2585,8 +2734,14 @@ async function rebuildRotationPool(strategy: IndexStrategy, config: AssetRotatio
     const cacheHit = await activateMysqlStrategyPoolCache(strategy, config.symbols, configPath, configContent, strategyBacktestVersion(strategy));
     if (cacheHit) {
       artifactsCommitted = true;
-      const historyState = await prepareCombinationHistory(config, workspaceRoot, historyDirectory, isIndustry ? 21 : 28);
+      const historyState = await prepareCombinationHistory(config, workspaceRoot, historyDirectory, isIndustry ? 21 : 28, isDailyAssetStrategy(strategy));
       if (!historyState.historyRevised) {
+        if (isDailyAssetStrategy(strategy)) {
+          dailyAssetStates[strategy].snapshot = null;
+          const snapshot = await getDailyAssetRotationSnapshot(strategy, false);
+          await flushMysqlWrites();
+          return snapshot;
+        }
         if (isAssetTop1) {
           cachedAssetRotationTop1Snapshot = null;
           cachedAssetRotationTop1At = 0;
@@ -2637,6 +2792,13 @@ async function rebuildRotationPool(strategy: IndexStrategy, config: AssetRotatio
     });
     await syncCalculationArtifacts(workspaceRoot, [configPath, backtestPath, ...calculationJsonFiles(workspaceRoot, historyDirectory)]);
     artifactsCommitted = true;
+    if (isDailyAssetStrategy(strategy)) {
+      readStrategyBacktest(backtestPath, strategy, config, dailyAssetSettings[strategy].label);
+      dailyAssetStates[strategy].snapshot = null;
+      const snapshot = await getDailyAssetRotationSnapshot(strategy, true);
+      await flushMysqlWrites();
+      return snapshot;
+    }
     if (isAssetTop1) {
       readAssetRotationTop1Backtest(config);
       cachedAssetRotationTop1Snapshot = null;
@@ -2676,7 +2838,10 @@ async function rebuildRotationPool(strategy: IndexStrategy, config: AssetRotatio
     await flushMysqlWrites();
     return snapshot;
   } catch (error) {
-    if (isAssetTop1) {
+    if (isDailyAssetStrategy(strategy)) {
+      dailyAssetStates[strategy].snapshot = null;
+      dailyAssetStates[strategy].cachedAt = 0;
+    } else if (isAssetTop1) {
       cachedAssetRotationTop1Snapshot = null;
       cachedAssetRotationTop1At = 0;
     } else if (isAsset) {
@@ -2694,7 +2859,9 @@ async function rebuildRotationPool(strategy: IndexStrategy, config: AssetRotatio
     }
     if (artifactsCommitted) {
       try {
-        const recoveredSnapshot = isAssetTop1
+        const recoveredSnapshot = isDailyAssetStrategy(strategy)
+          ? await getDailyAssetRotationSnapshot(strategy, false)
+          : isAssetTop1
           ? await getAssetRotationTop1Snapshot(false)
           : isAsset
             ? await getAssetRotationSnapshot(false)
@@ -3075,7 +3242,7 @@ async function stageMysqlEtfHistories(workspaceRoot: string, historyDirectory: s
   return histories;
 }
 
-async function prepareCombinationHistory(config: AssetRotationConfig, workspaceRoot: string, historyDirectory: string, minimumHistory = 28) {
+async function prepareCombinationHistory(config: AssetRotationConfig, workspaceRoot: string, historyDirectory: string, minimumHistory = 28, completedOnly = false) {
   const quoteCodes = config.symbols.map((symbol) => {
     const exchange = symbol.marketCode.startsWith('sh') ? 'SH' : symbol.marketCode.startsWith('bj') ? 'BJ' : 'SZ';
     return `${symbol.code}.${exchange}`;
@@ -3132,6 +3299,7 @@ async function prepareCombinationHistory(config: AssetRotationConfig, workspaceR
       }
     }
 
+    if (completedOnly && !completed) completedHistory = completedHistory.filter(candle => candle.date < quoteDate);
     if (completedHistory.length < minimumHistory) throw new Error(`${symbol.code} 可用历史行情不足 ${minimumHistory} 条`);
     const temporaryMarket = mergeCurrentQuote({
       ...symbol,
@@ -3139,7 +3307,7 @@ async function prepareCombinationHistory(config: AssetRotationConfig, workspaceR
       history: completedHistory,
       candles: completedHistory.slice(-90),
     }, quote);
-    writeCalculationText(workspaceRoot, logicalPath, historyRecordContent(symbol, temporaryMarket.history));
+    writeCalculationText(workspaceRoot, logicalPath, historyRecordContent(symbol, completedOnly && !completed ? completedHistory : temporaryMarket.history));
   }
 
   if (persistentHistories.length) await replaceMysqlObjects(persistentHistories);
@@ -3421,13 +3589,14 @@ export async function getRotationSnapshot(forceRefresh = false): Promise<Rotatio
   return snapshot;
 }
 
-async function getAssetRotationSnapshotFor(strategy: 'asset-rotation' | 'asset-rotation-top1', forceRefresh = false): Promise<RotationSnapshot> {
-  const isTop1 = strategy === 'asset-rotation-top1';
-  const config = isTop1 ? readAssetRotationTop1Config() : readAssetRotationConfig();
-  const cachedSnapshotForStrategy = isTop1 ? cachedAssetRotationTop1Snapshot : cachedAssetRotationSnapshot;
-  const cachedAtForStrategy = isTop1 ? cachedAssetRotationTop1At : cachedAssetRotationAt;
-  const poolDraft = isTop1 ? getAssetRotationTop1PoolDraft : getAssetRotationPoolDraft;
-  const backtestPath = isTop1 ? assetRotationTop1BacktestPath : assetRotationBacktestPath;
+async function getAssetRotationSnapshotFor(strategy: AssetStrategy, forceRefresh = false): Promise<RotationSnapshot> {
+  const dailyState = isDailyAssetStrategy(strategy) ? dailyAssetStates[strategy] : null;
+  const isTop1 = strategy === 'asset-rotation-top1' || strategy === 'asset-rotation-daily-top1';
+  const config = isDailyAssetStrategy(strategy) ? readDailyAssetConfig(strategy) : isTop1 ? readAssetRotationTop1Config() : readAssetRotationConfig();
+  const cachedSnapshotForStrategy = dailyState ? dailyState.snapshot : isTop1 ? cachedAssetRotationTop1Snapshot : cachedAssetRotationSnapshot;
+  const cachedAtForStrategy = dailyState ? dailyState.cachedAt : isTop1 ? cachedAssetRotationTop1At : cachedAssetRotationAt;
+  const poolDraft = isDailyAssetStrategy(strategy) ? () => dailyAssetPoolDraft(strategy) : isTop1 ? getAssetRotationTop1PoolDraft : getAssetRotationPoolDraft;
+  const backtestPath = dailyState?.backtestPath ?? (isTop1 ? assetRotationTop1BacktestPath : assetRotationBacktestPath);
   if (!storedFileExists(backtestPath)) return rebuildRotationPool(strategy, config);
   if (!forceRefresh && cachedSnapshotForStrategy && Date.now() - cachedAtForStrategy < cacheTtlMs && snapshotMatchesConfig(cachedSnapshotForStrategy, config)) {
     return { ...cachedSnapshotForStrategy, poolDraft: poolDraft(), cached: true };
@@ -3463,12 +3632,18 @@ async function getAssetRotationSnapshotFor(strategy: 'asset-rotation' | 'asset-r
     await upsertMysqlEtfDailyPrices(completedPrices);
   }
   const lastTradingDate = fetched.map((item) => item.rawLastDate).sort().at(-1)!;
-  const year = Number(lastTradingDate.slice(0, 4));
+  const signalMarkets = dailyState ? fetched.map(market => ({
+    ...market,
+    history: isCompletedTradingDay(market.rawLastDate) ? market.history : market.history.filter(candle => candle.date < market.rawLastDate),
+  })) : fetched;
+  const signalDate = signalMarkets.map(market => market.history.at(-1)?.date).filter((date): date is string => Boolean(date)).sort().at(-1);
+  if (!signalDate) throw new Error('缺少已收盘的有效交易日行情');
+  const year = Number(signalDate.slice(0, 4));
   // A live quote changes the marked-to-market value even when the trading date is unchanged.
   const storedYearPerformance = forceRefresh || hasRealtimeQuotes ? null : readRotationYearPerformance(strategy, year);
-  const yearPerformance = storedYearPerformance?.lastTradingDate === lastTradingDate
+  const yearPerformance = storedYearPerformance?.lastTradingDate === signalDate
     ? storedYearPerformance
-    : calculateAssetRotationYearPerformance(fetched, isTop1 ? 1 : 2);
+    : calculateAssetRotationYearPerformance(signalMarkets, isTop1 ? 1 : 2, dailyState ? 'daily' : 'weekly');
   const currentHoldingCode = fetched.find((market) => market.name === yearPerformance.currentHolding)?.code ?? null;
   const calculated = fetched.map((market) => {
     const last = market.history.at(-1)!;
@@ -3509,11 +3684,14 @@ async function getAssetRotationSnapshotFor(strategy: 'asset-rotation' | 'asset-r
     fetchedAt,
     lastTradingDate,
     cached: false,
-    backtest: isTop1 ? readAssetRotationTop1Backtest(config) : readAssetRotationBacktest(config),
+    backtest: readStrategyBacktest(backtestPath, strategy, config, isDailyAssetStrategy(strategy) ? dailyAssetSettings[strategy].label : '大类资产轮动'),
     poolDraft: poolDraft(),
   };
   if (yearPerformance !== storedYearPerformance) writeRotationYearPerformance(strategy, yearPerformance, provider, fetchedAt);
-  if (isTop1) {
+  if (dailyState) {
+    dailyState.snapshot = snapshot;
+    dailyState.cachedAt = Date.now();
+  } else if (isTop1) {
     cachedAssetRotationTop1Snapshot = snapshot;
     cachedAssetRotationTop1At = Date.now();
   } else {
@@ -3529,6 +3707,10 @@ export function getAssetRotationSnapshot(forceRefresh = false) {
 
 export function getAssetRotationTop1Snapshot(forceRefresh = false) {
   return getAssetRotationSnapshotFor('asset-rotation-top1', forceRefresh);
+}
+
+export function getDailyAssetRotationSnapshot(strategy: DailyAssetStrategy, forceRefresh = false) {
+  return getAssetRotationSnapshotFor(strategy, forceRefresh);
 }
 
 export async function getIndustryMa20Snapshot(forceRefresh = false): Promise<RotationSnapshot> {
