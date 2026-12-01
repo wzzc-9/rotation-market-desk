@@ -111,7 +111,7 @@ Docker 前端默认使用相对路径（`VITE_BASE_URL=./`、`VITE_API_BASE_URL=
 ## 数据说明
 
 - 当前看盘数据源：腾讯证券公开行情接口
-- 日线、历史行情、分时和交易日查询共用双入口自动切换：优先使用 `proxy.finance.qq.com/ifzqgtimg/`，遇到 HTTP 501、超时或无效响应时自动尝试 `web.ifzq.gtimg.cn`。失败入口冷却 60 秒，期间优先请求可用入口；行情参数和前复权口径保持一致。两个入口均失败时明确报错。
+- 日线、历史行情、分时和交易日查询共用自动切换：优先依次请求 `proxy.finance.qq.com/ifzqgtimg/`、`web.ifzq.gtimg.cn` 的 HTTPS 接口，均失败后尝试腾讯同源公开 HTTP 接口 `http://proxy.finance.qq.com/ifzqgtimg/`。这可处理部分云服务器两个 HTTPS 日线入口均被腾讯防护系统拦截、返回 HTTP 501 的情况，不涉及 Tushare / Hithink 密钥。失败入口冷却 60 秒，期间优先请求可用入口；冷却结束后重试 HTTPS。行情参数和前复权口径保持一致，所有入口均失败时明确报错，不将旧排名标成已更新。
 - 三个指数策略的标的池均存储在 MySQL，页面支持按名称或代码搜索、加入和移出 ETF
 - 全球大类资产轮动规则：每周按 20 日涨幅排名；第 1 名且站上 MA28 买入，持仓跌出前 2 或跌破 MA28 时卖出或切换，全部不满足时空仓
 - 新增两个独立日度版本：`asset-rotation-daily-top1`（只持第 1 名）与 `asset-rotation-daily`（允许持仓保持前 2 名）。每个交易日收盘检查 20 日涨幅排名与 MA28，买入仍选择第 1 名；收盘信号承接下一交易日收益，休市日跳过。
