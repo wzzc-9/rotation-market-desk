@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, mock, test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { relative } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
 import Fastify from 'fastify';
 import { dailyAssetStrategies } from './asset-rotation-settings.js';
 
@@ -64,7 +65,8 @@ mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
   }
   if (url.hostname === 'proxy.finance.qq.com' || url.hostname === 'web.ifzq.gtimg.cn') {
     const [symbol, , start, end] = url.searchParams.get('param')!.split(',');
-    const rows = histories.get(symbol.slice(2))!.filter(candle => (!start || candle.tradeDate >= start) && (!end || candle.tradeDate <= end));
+    const history = histories.get(symbol === 'sh000001' ? '510300' : symbol.slice(2))!;
+    const rows = history.filter(candle => (!start || candle.tradeDate >= start) && (!end || candle.tradeDate <= end));
     return Response.json({ code: 0, data: { [symbol]: { qfqday: rows.map(candle => [candle.tradeDate, candle.open, candle.close, candle.high, candle.low, candle.volume]) } } });
   }
   throw new Error(`测试禁止外部网络请求：${url.hostname}`);
@@ -82,12 +84,12 @@ test('both daily endpoints build their own backtest and exhaustive combination b
     assert.equal(snapshot.statusCode, 200, snapshot.body);
     assert.equal(snapshot.json().backtest.strategy, strategy);
     assert.match(snapshot.json().backtest.version, /daily-v1$/);
-    const ranking = await app.inject({ url: `/api/strategy/${strategy}/combinations?sort=five-year&direction=asc&page=2&pageSize=10&codes=518880&fiveYearDrawdown=-25` });
+    const ranking = await app.inject({ url: `/api/strategy/${strategy}/combinations?sort=five-year&direction=asc&page=2&pageSize=10&codes=518880&fiveYearDrawdown=-25&historyGroup=full` });
     assert.equal(ranking.statusCode, 200, ranking.body);
     assert.equal(ranking.json().rule.frequency, 'daily');
     assert.equal(ranking.json().rule.holdRankLimit, strategy.endsWith('top1') ? 1 : 2);
     assert.equal(ranking.json().totalCombinations, 5);
-    assert.ok(combinationQueries.some(args => args[0] === strategy && args[1] === 'five-year' && args[2] === 'asc' && args[3] === 2 && (args[5] as any).codes[0] === '518880'));
+    assert.ok(combinationQueries.some(args => args[0] === strategy && args[1] === 'five-year' && args[2] === 'asc' && args[3] === 2 && (args[5] as any).codes[0] === '518880' && (args[5] as any).historyGroup === 'full'));
   }
   assert.deepEqual([...objects].filter(([key]) => !key.includes('daily')), parentsBefore);
 });
@@ -141,4 +143,41 @@ test('intraday quotes update displayed prices without creating a daily closing s
   const closed = await app.inject({ url: `/api/strategy/${strategy}?refresh=1` });
   assert.equal(closed.statusCode, 200, closed.body);
   assert.equal(closed.json().yearPerformance.lastTradingDate, '2026-01-09');
+});
+
+test('after-close startup updates actual daily ranking batches without a manual recalculation request', async context => {
+  context.mock.timers.enable({ apis: ['Date'], now: new Date('2026-01-09T10:00:00+08:00') });
+  for (const strategy of dailyAssetStrategies) {
+    const ranking = await app.inject({ method: 'POST', url: `/api/strategy/${strategy}/combinations/recalculate` });
+    assert.equal(ranking.statusCode, 200, ranking.body);
+    assert.equal(ranking.json().periods.currentYear.end, '2026-01-08');
+  }
+
+  // 模拟持仓和其他策略已完成，两条日度排名仍停在上一交易日；启动时应自动补跑。
+  const completedTasks = ['macd-confluence', 'macd-pullback', 'macd-kdj', 'kdj-turning-point', 'volume-signals',
+    'ma5-resonance', 'bull-points', 'rotation', 'industry-ma20', 'dual-etf', ...dailyAssetStrategies,
+    'rotation-combinations', 'industry-ma20-combinations', 'asset-rotation', 'asset-rotation-top1',
+    'asset-rotation-combinations', 'asset-rotation-top1-combinations'];
+  const finishedAt = '2026-01-09T07:15:00Z';
+  objects.set('data/automation/after-close-status.json', JSON.stringify({ state: 'completed', tradingDate: '20260109', updatedAt: finishedAt,
+    tasks: completedTasks.map(id => ({ id, label: id, status: 'completed', finishedAt })),
+  }));
+  context.mock.timers.setTime(Date.parse('2026-01-09T15:16:00+08:00'));
+  const { getAfterCloseSchedulerStatus, startAfterCloseScheduler } = await import('./after-close-scheduler.js');
+  const scheduler = await startAfterCloseScheduler({ info: () => undefined, error: () => undefined });
+  try {
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      const status = getAfterCloseSchedulerStatus();
+      if (status.state !== 'running' && dailyAssetStrategies.every(strategy => status.tasks.some(task => task.id === `${strategy}-combinations`))) break;
+      await pause(10);
+    }
+    const status = getAfterCloseSchedulerStatus();
+    assert.equal(status.state, 'completed', JSON.stringify(status));
+    for (const strategy of dailyAssetStrategies) {
+      const ranking = await app.inject({ url: `/api/strategy/${strategy}/combinations?pageSize=1` });
+      assert.equal(ranking.statusCode, 200, ranking.body);
+      assert.equal(ranking.json().periods.currentYear.end, '2026-01-09');
+      assert.equal(status.tasks.find(task => task.id === `${strategy}-combinations`)?.status, 'completed');
+    }
+  } finally { scheduler.stop(); }
 });

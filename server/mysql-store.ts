@@ -5,6 +5,8 @@ import mysql, { type Pool, type PoolConnection, type RowDataPacket } from 'mysql
 import { createRelationalSchema, deleteRelationalObject, loadRelationalObjects, loadStrategyPoolResultObjects, migrateLegacyDocuments, persistRelationalObject, relationalSchemaComments } from './relational-store.js';
 import { strategyPoolHash } from './pool-cache.js';
 import { dailyAssetSettings, dailyAssetStrategies, isDailyAssetStrategy, type DailyAssetStrategy } from './asset-rotation-settings.js';
+import type { HistoryGroup, RobustCombinationMetrics, RobustScoring } from '../shared/combination-scoring.js';
+import { createScoringSchema, loadRobustResults, loadRobustScoring, saveRobustResults, saveRobustScoring } from './combination-scoring-store.js';
 
 type CombinationStrategy = 'rotation' | 'asset-rotation' | 'asset-rotation-top1' | DailyAssetStrategy | 'industry-ma20';
 
@@ -25,6 +27,7 @@ export type MysqlSavedRotationPool = {
 };
 
 export type MysqlCombinationFilters = {
+  historyGroup?: HistoryGroup;
   size?: number;
   tenYearDrawdown?: number;
   fiveYearDrawdown?: number;
@@ -36,6 +39,7 @@ type CombinationSort = 'score' | 'ten-year' | 'five-year' | 'current-year';
 type CombinationDirection = 'asc' | 'desc';
 
 type StoredCombination = {
+  robustness?: RobustCombinationMetrics;
   id: string;
   size: number;
   codes: string[];
@@ -315,6 +319,7 @@ async function saveCombinationRelations(connection: PoolConnection | Pool, runId
       universe.flatMap((item, index) => [runId, item.code, item.name, item.assetClass, item.firstDate, item.lastDate, index]));
   }
   const scoring = record.scoring as Record<string, any>;
+  if (scoring.model === 'rolling-net-v1') await saveRobustScoring(connection, runId, scoring as RobustScoring);
   await connection.execute('DELETE FROM combination_scoring WHERE run_id=?', [runId]);
   await connection.execute('INSERT INTO combination_scoring (run_id, formula) VALUES (?, ?)', [runId, scoring.formula]);
   await connection.execute('DELETE FROM combination_score_metrics WHERE run_id=?', [runId]);
@@ -474,6 +479,7 @@ async function createSchema(connection: PoolConnection | Pool) {
     display_order TINYINT UNSIGNED NOT NULL COMMENT 'ETF在组合中的原始顺序', PRIMARY KEY (result_id, etf_code), UNIQUE KEY uk_combination_result_order (result_id, display_order),
     KEY idx_combination_member_etf (etf_code, result_id), CONSTRAINT fk_combination_member_result FOREIGN KEY (result_id) REFERENCES combination_results(id) ON DELETE CASCADE
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='ETF组合结果成员表'`);
+  await createScoringSchema(connection);
   await normalizeCombinationRelations(connection);
   await ensureSchemaComments(connection);
 }
@@ -1009,6 +1015,7 @@ async function insertCombinationBatch(connection: PoolConnection, runId: number,
     'SELECT id, combination_key FROM combination_results WHERE run_id=? AND combination_key IN (?)', [runId, items.map((item) => item.id)],
   );
   const ids = new Map(storedRows.map((row) => [row.combination_key, row.id]));
+  await saveRobustResults(connection, items, ids);
   const members = items.flatMap((item) => item.codes.map((code, index) => [ids.get(item.id), code, index]));
   if (members.some((member) => member[0] === undefined)) throw new Error('组合结果成员关联失败');
   const memberPlaceholders = members.map(() => '(?, ?, ?)').join(',');
@@ -1100,6 +1107,7 @@ export async function importCombinationFile(
 function normalizedFilters(filters: MysqlCombinationFilters) {
   const drawdown = (value?: number) => Number.isFinite(value) ? -Math.abs(Number(value)) : null;
   return {
+    historyGroup: ['full', 'limited', 'observation'].includes(filters.historyGroup ?? '') ? filters.historyGroup! : null,
     size: Number.isInteger(filters.size) && Number(filters.size) > 0 ? Number(filters.size) : null,
     tenYearDrawdown: drawdown(filters.tenYearDrawdown),
     fiveYearDrawdown: drawdown(filters.fiveYearDrawdown),
@@ -1130,7 +1138,7 @@ export async function getMysqlCombinationPage(
     ? await pool.query<Array<RowDataPacket & { first_id: number; last_id: number }>>('SELECT MIN(id) AS first_id, MAX(id) AS last_id FROM combination_results WHERE run_id=?', [run.id])
     : [[]];
   const resultRange = rangeRows[0] ?? null;
-  const joins: string[] = [];
+  const joins: string[] = ['LEFT JOIN combination_robust_results robust ON robust.result_id=combination_results.id'];
   const joinParameters: unknown[] = [];
   normalized.codes.forEach((code, index) => {
     const alias = `member_filter_${index}`;
@@ -1140,6 +1148,7 @@ export async function getMysqlCombinationPage(
   });
   const clauses = ['combination_results.run_id = ?'];
   const whereParameters: unknown[] = [run.id];
+  if (normalized.historyGroup) { clauses.push('robust.history_group = ?'); whereParameters.push(normalized.historyGroup); }
   if (normalized.size !== null) { clauses.push('etf_count = ?'); whereParameters.push(normalized.size); }
   if (normalized.tenYearDrawdown !== null) { clauses.push('ten_year_max_drawdown >= ?'); whereParameters.push(normalized.tenYearDrawdown); }
   if (normalized.fiveYearDrawdown !== null) { clauses.push('five_year_max_drawdown >= ?'); whereParameters.push(normalized.fiveYearDrawdown); }
@@ -1163,7 +1172,8 @@ export async function getMysqlCombinationPage(
       : sort === 'five-year'
         ? 'five_year_return'
         : 'ten_year_return';
-  const orderBy = `${metric} ${direction === 'asc' ? 'ASC' : 'DESC'}, combination_key ASC`;
+  const groupOrder = sort === 'score' ? "CASE robust.history_group WHEN 'full' THEN 0 WHEN 'limited' THEN 1 WHEN 'observation' THEN 2 ELSE 0 END ASC, " : '';
+  const orderBy = `${groupOrder}${metric} ${direction === 'asc' ? 'ASC' : 'DESC'}, combination_key ASC`;
   const rowSelection = `SELECT combination_results.* FROM ${from} WHERE ${where} ORDER BY ${orderBy}`;
   const [rows] = await pool.query<Array<RowDataPacket & Record<string, unknown>>>(
     `${rowSelection} LIMIT ${normalizedPageSize} OFFSET ${offset}`,
@@ -1175,6 +1185,7 @@ export async function getMysqlCombinationPage(
     bestRow = bestRows[0] ?? null;
   }
   const resultIds = [...new Set([...rows, ...(bestRow ? [bestRow] : [])].map((row) => Number(row.id)))];
+  const robustResults = await loadRobustResults(pool, resultIds);
   const codeMap = new Map<number, string[]>();
   if (resultIds.length) {
     const [memberRows] = await pool.query<Array<RowDataPacket & { result_id: number; etf_code: string }>>(
@@ -1204,10 +1215,12 @@ export async function getMysqlCombinationPage(
   const [metricRows] = await pool.query<Array<RowDataPacket & { metric_code: string; mean_value: number; standard_deviation: number }>>(
     'SELECT * FROM combination_score_metrics WHERE run_id=? ORDER BY metric_code', [run.id],
   );
-  const scoring = { formula: scoringRows[0]?.formula ?? '', population: Object.fromEntries(metricRows.map((metric) => [metric.metric_code, {
+  const robustScoring = await loadRobustScoring(pool, Number(run.id));
+  const scoring = { ...robustScoring, formula: scoringRows[0]?.formula ?? '', population: Object.fromEntries(metricRows.map((metric) => [metric.metric_code, {
     mean: Number(metric.mean_value), standardDeviation: Number(metric.standard_deviation),
   }])) };
   const mapCombination = (row: RowDataPacket & Record<string, unknown>, displayRank: number) => ({
+    robustness: robustResults.get(Number(row.id)),
     id: String(row.combination_key),
     size: Number(row.etf_count),
     codes: codeMap.get(Number(row.id)) ?? [],

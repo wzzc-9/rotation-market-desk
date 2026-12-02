@@ -14,8 +14,13 @@ import {
   getRotationSnapshot,
   getVolumeSnapshot,
   isChinaTradingDay,
+  recalculateAssetCombinationPool,
+  recalculateAssetRotationTop1CombinationPool,
+  recalculateDailyAssetCombinations,
+  recalculateIndustryMa20CombinationPool,
+  recalculateRotationCombinationPool,
 } from './market-service.js';
-import { flushMysqlWrites, queueMysqlObjectWrite, readMysqlObject } from './mysql-store.js';
+import { flushMysqlWrites, getMysqlCombinationPage, queueMysqlObjectWrite, readMysqlObject } from './mysql-store.js';
 
 type SchedulerLogger = {
   info: (message: string, details?: Record<string, unknown>) => void;
@@ -147,6 +152,26 @@ async function persistStatus(logger: SchedulerLogger) {
   }
 }
 
+function combinationTask(
+  strategy: Parameters<typeof getMysqlCombinationPage>[0],
+  label: string,
+  date: string,
+  recalculate: () => Promise<unknown>,
+): CalculationTask {
+  return {
+    id: `${strategy}-combinations`,
+    label: `${label} · 全组合收益排名`,
+    run: async () => {
+      await recalculate();
+      // 必须核实实际生效批次的行情日期，不能把持仓刷新或旧批次当成排名已更新。
+      const ranking = await getMysqlCombinationPage(strategy, 'score', 'desc', 1, 1, {});
+      const lastDate = ranking?.periods.currentYear?.end;
+      const expectedDate = date.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+      if (lastDate !== expectedDate) throw new Error(`组合排名截至 ${lastDate ?? '未知日期'}，未更新至 ${expectedDate}`);
+    },
+  };
+}
+
 function dailyTasks(date: string): CalculationTask[] {
   return [
     { id: 'macd-confluence', label: 'MACD 金叉共振', run: () => getMacdConfluenceSnapshot(true, date) },
@@ -161,18 +186,31 @@ function dailyTasks(date: string): CalculationTask[] {
     { id: 'dual-etf', label: '双 ETF 动量轮动（日度）', run: () => getDualEtfSnapshot(true) },
     { id: 'asset-rotation-daily-top1', label: '全球大类资产 ETF 日度轮动（只持第 1 名）', run: () => getDailyAssetRotationSnapshot('asset-rotation-daily-top1', true) },
     { id: 'asset-rotation-daily', label: '全球大类资产 ETF 日度轮动（保持前 2 名）', run: () => getDailyAssetRotationSnapshot('asset-rotation-daily', true) },
+    combinationTask('rotation', '宽基 ETF（日度）', date, recalculateRotationCombinationPool),
+    combinationTask('industry-ma20', '行业 ETF（日度）', date, recalculateIndustryMa20CombinationPool),
+    combinationTask('asset-rotation-daily-top1', '全球大类资产 ETF（日度只持第 1 名）', date, () => recalculateDailyAssetCombinations('asset-rotation-daily-top1')),
+    combinationTask('asset-rotation-daily', '全球大类资产 ETF（日度保持前 2 名）', date, () => recalculateDailyAssetCombinations('asset-rotation-daily')),
   ];
 }
 
-function weeklyTasks(): CalculationTask[] {
+function weeklyTasks(date: string): CalculationTask[] {
   return [
     { id: 'asset-rotation', label: '全球大类资产 ETF 轮动（周度）', run: () => getAssetRotationSnapshot(true) },
     { id: 'asset-rotation-top1', label: '全球大类资产 ETF 轮动只持第 1 名（周度）', run: () => getAssetRotationTop1Snapshot(true) },
+    combinationTask('asset-rotation', '全球大类资产 ETF（周度保持前 2 名）', date, recalculateAssetCombinationPool),
+    combinationTask('asset-rotation-top1', '全球大类资产 ETF（周度只持第 1 名）', date, recalculateAssetRotationTop1CombinationPool),
   ];
 }
 
-function completedToday(date: string) {
-  return currentStatus.tradingDate === date && currentStatus.state === 'completed';
+function tasksForDate(date: string, weekday: number) {
+  return [...dailyTasks(date), ...(weekday === 5 ? weeklyTasks(date) : [])];
+}
+
+function completedToday(date: string, weekday: number) {
+  if (currentStatus.tradingDate !== date || currentStatus.state !== 'completed') return false;
+  const completed = new Set(currentStatus.tasks.filter(task => task.status === 'completed').map(task => task.id));
+  // 升级后旧状态可能只有持仓任务；缺少新加入的排名任务时仍须补跑。
+  return tasksForDate(date, weekday).every(task => completed.has(task.id));
 }
 
 async function executeAfterCloseCalculations(logger: SchedulerLogger, now = new Date()): Promise<AfterCloseSchedulerStatus> {
@@ -222,7 +260,7 @@ async function executeAfterCloseCalculations(logger: SchedulerLogger, now = new 
     return currentStatus;
   }
 
-  const tasks = [...dailyTasks(shanghai.dateCode), ...(shanghai.weekday === 5 ? weeklyTasks() : [])];
+  const tasks = tasksForDate(shanghai.dateCode, shanghai.weekday);
   const previousTasks = currentStatus.tradingDate === shanghai.dateCode ? currentStatus.tasks : [];
   const completedTaskIds = new Set(previousTasks.filter((task) => task.status === 'completed').map((task) => task.id));
   const taskResults = previousTasks.filter((task) => tasks.some((candidate) => candidate.id === task.id));
@@ -315,7 +353,7 @@ export async function startAfterCloseScheduler(logger: SchedulerLogger): Promise
 
   const now = new Date();
   const shanghai = shanghaiDateTime(now);
-  if (shanghai.minutes >= scheduleMinutes(scheduledTime) && !completedToday(shanghai.dateCode)) {
+  if (shanghai.minutes >= scheduleMinutes(scheduledTime) && !completedToday(shanghai.dateCode, shanghai.weekday)) {
     void runAfterCloseCalculations(logger, now);
   }
   logger.info('收盘后定时任务已启动', { scheduledTime, timeZone: chinaTimeZone });

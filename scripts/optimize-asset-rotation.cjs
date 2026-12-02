@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { createScoringEvaluator } = require('./combination-scoring.cjs');
 
 if (!process.env.ROTATION_CALCULATION_ROOT) throw new Error('缺少 ROTATION_CALCULATION_ROOT，请通过后端计算任务运行');
 const projectRoot = path.resolve(process.env.ROTATION_CALCULATION_ROOT);
@@ -7,7 +8,7 @@ const strategyDirectoryName = process.env.ASSET_ROTATION_DIRECTORY || 'asset-rot
 const strategy = process.env.ASSET_ROTATION_STRATEGY || 'asset-rotation';
 const holdRankLimit = Math.max(1, Number(process.env.ASSET_ROTATION_HOLD_RANK_LIMIT || 2));
 const frequency = process.env.ASSET_ROTATION_FREQUENCY === 'daily' ? 'daily' : 'weekly';
-const combinationsVersion = process.env.ASSET_ROTATION_COMBINATIONS_VERSION || 'asset-rotation-combinations-weekly-v7';
+const combinationsVersion = process.env.ASSET_ROTATION_COMBINATIONS_VERSION || 'asset-rotation-combinations-weekly-rolling-net-v1';
 const strategyDirectory = path.join(projectRoot, 'data', strategyDirectoryName);
 const historyDirectory = path.join(strategyDirectory, 'history');
 const configPath = path.join(strategyDirectory, 'combination-config.json');
@@ -151,6 +152,8 @@ const reviewDates = new Set(dates.filter((date, index) => {
   return currentWeek.getTime() !== nextWeek.getTime();
 }));
 
+const scoringEvaluator = createScoringEvaluator({ dates, series, universe, nextPositionFor, reviewDates });
+
 function throughLastCommonDate(codes, periodDates) {
   const lastCommonDate = [...periodDates].reverse().find((date) => codes.every((code) => series[code].closes.has(date)));
   return lastCommonDate ? periodDates.filter((date) => date <= lastCommonDate) : [];
@@ -269,6 +272,7 @@ for (let mask = 1; mask < 2 ** universe.length; mask += 1) {
     : positionBefore(codes, combinationCurrentYearDates[0]);
   const current = simulate(codes, combinationCurrentYearDates, currentInitialPosition, previousYearDate);
   combinations.push({
+    robustness: scoringEvaluator.evaluate(codes),
     id: codes.join('-'),
     size,
     codes,
@@ -296,35 +300,8 @@ const currentYearOrder = [...combinations].sort((left, right) => right.currentYe
 tenYearOrder.forEach((item, index) => { item.tenYearRank = index + 1; });
 currentYearOrder.forEach((item, index) => { item.currentYearRank = index + 1; });
 
-function populationStats(values) {
-  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length;
-  return { mean, standardDeviation: Math.sqrt(variance) || 1 };
-}
-
-const scoreMetrics = {
-  earlyFiveYearAnnualizedReturn: populationStats(combinations.map((item) => item.earlyFiveYearAnnualizedReturn)),
-  fiveYearAnnualizedReturn: populationStats(combinations.map((item) => item.fiveYearAnnualizedReturn)),
-  currentYearReturn: populationStats(combinations.map((item) => item.currentYearReturn)),
-  earlyFiveYearDrawdownAbsolute: populationStats(combinations.map((item) => Math.abs(item.earlyFiveYearMaxDrawdown))),
-  fiveYearDrawdownAbsolute: populationStats(combinations.map((item) => Math.abs(item.fiveYearMaxDrawdown))),
-  currentYearDrawdownAbsolute: populationStats(combinations.map((item) => Math.abs(item.currentYearMaxDrawdown))),
-  rollingTwelveMonthReturnP10: populationStats(combinations.map((item) => item.rollingTwelveMonthReturnP10)),
-};
-const zScore = (value, stats) => (value - stats.mean) / stats.standardDeviation;
-for (const item of combinations) {
-  item.compositeScore = round(
-    0.15 * zScore(item.earlyFiveYearAnnualizedReturn, scoreMetrics.earlyFiveYearAnnualizedReturn)
-    + 0.2 * zScore(item.fiveYearAnnualizedReturn, scoreMetrics.fiveYearAnnualizedReturn)
-    + 0.1 * zScore(item.currentYearReturn, scoreMetrics.currentYearReturn)
-    - 0.15 * zScore(Math.abs(item.earlyFiveYearMaxDrawdown), scoreMetrics.earlyFiveYearDrawdownAbsolute)
-    - 0.2 * zScore(Math.abs(item.fiveYearMaxDrawdown), scoreMetrics.fiveYearDrawdownAbsolute)
-    - 0.1 * zScore(Math.abs(item.currentYearMaxDrawdown), scoreMetrics.currentYearDrawdownAbsolute)
-    + 0.1 * zScore(item.rollingTwelveMonthReturnP10, scoreMetrics.rollingTwelveMonthReturnP10),
-    6,
-  );
-}
-const compositeOrder = [...combinations].sort((left, right) => right.compositeScore - left.compositeScore);
+const scoring = scoringEvaluator.finalize(combinations);
+const compositeOrder = [...combinations]; // finalize 已按历史分组、组内得分排序。
 compositeOrder.forEach((item, index) => { item.compositeRank = index + 1; });
 
 const result = {
@@ -351,10 +328,7 @@ const result = {
   bestTenYearId: tenYearOrder[0].id,
   bestCurrentYearId: currentYearOrder[0].id,
   bestCompositeId: compositeOrder[0].id,
-  scoring: {
-    formula: '0.15*z(earlyFiveYearAnnualizedReturn)+0.20*z(fiveYearAnnualizedReturn)+0.10*z(currentYearReturn)-0.15*z(abs(earlyFiveYearMaxDrawdown))-0.20*z(abs(fiveYearMaxDrawdown))-0.10*z(abs(currentYearMaxDrawdown))+0.10*z(rollingTwelveMonthReturnP10)',
-    population: scoreMetrics,
-  },
+  scoring,
   combinations,
 };
 

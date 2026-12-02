@@ -9,6 +9,7 @@ import { DuckDBInstance } from '@duckdb/node-api';
 import { fetchTencentMarketJson } from '../scripts/tencent-market.cjs';
 import { dailyAssetEnvironment, dailyAssetSettings, dailyAssetStrategies, isDailyAssetStrategy, type AssetStrategy, type DailyAssetStrategy } from './asset-rotation-settings.js';
 import { activateMysqlStrategyPoolCache, flushMysqlWrites, getMysqlCombinationPage, getMysqlEtfDailyPriceHistories, getMysqlEtfs, importCombinationFile, isMysqlEnabled, listMysqlObjects, queueMysqlObjectDelete, queueMysqlObjectWrite, readMysqlObject, replaceMysqlObjects, upsertMysqlEtfDailyPrices } from './mysql-store.js';
+import type { HistoryGroup } from '../shared/combination-scoring.js';
 
 export type MarketCategory = 'A股宽基' | '海外指数' | '商品' | '债券';
 type IndexStrategy = 'rotation' | AssetStrategy | 'dual-etf' | 'industry-ma20';
@@ -55,6 +56,7 @@ export type AssetRotationCombinationSort = 'score' | 'ten-year' | 'five-year' | 
 export type AssetRotationCombinationDirection = 'asc' | 'desc';
 
 type AssetRotationCombinationFilters = {
+  historyGroup?: HistoryGroup;
   size?: number;
   tenYearDrawdown?: number;
   fiveYearDrawdown?: number;
@@ -3390,7 +3392,7 @@ async function calculateAssetRotationTop1CombinationPool(): Promise<AssetRotatio
         ASSET_ROTATION_DIRECTORY: 'asset-rotation-top1',
         ASSET_ROTATION_STRATEGY: 'asset-rotation-top1',
         ASSET_ROTATION_HOLD_RANK_LIMIT: '1',
-        ASSET_ROTATION_COMBINATIONS_VERSION: 'asset-rotation-top1-combinations-weekly-v1',
+        ASSET_ROTATION_COMBINATIONS_VERSION: 'asset-rotation-top1-combinations-weekly-rolling-net-v1',
         ASSET_ROTATION_LABEL: '全球大类资产 ETF 轮动（只持第 1 名）',
       },
       timeout: 900_000,

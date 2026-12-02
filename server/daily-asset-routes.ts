@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { HistoryGroup } from '../shared/combination-scoring.js';
 import { dailyAssetStrategies, type DailyAssetStrategy } from './asset-rotation-settings.js';
 import {
   getDailyAssetCombinations, getDailyAssetRotationSnapshot, recalculateDailyAssetCombinations,
@@ -7,6 +8,7 @@ import {
 } from './market-service.js';
 
 type CombinationQuery = {
+  historyGroup?: HistoryGroup;
   sort?: string; direction?: string; page?: string; pageSize?: string; size?: string;
   tenYearDrawdown?: string; fiveYearDrawdown?: string; currentYearDrawdown?: string; codes?: string;
 };
@@ -15,6 +17,7 @@ function combinations(strategy: DailyAssetStrategy, query: CombinationQuery, fir
   const sort = ['score', 'ten-year', 'five-year', 'current-year'].includes(query.sort ?? '') ? query.sort as AssetRotationCombinationSort : 'score';
   const direction: AssetRotationCombinationDirection = query.direction === 'asc' ? 'asc' : 'desc';
   return getDailyAssetCombinations(strategy, sort, direction, firstPage ? 1 : Number(query.page ?? 1), Number(query.pageSize ?? 25), {
+    historyGroup: query.historyGroup,
     size: Number(query.size), tenYearDrawdown: Number(query.tenYearDrawdown),
     fiveYearDrawdown: Number(query.fiveYearDrawdown), currentYearDrawdown: Number(query.currentYearDrawdown),
     codes: String(query.codes ?? '').split(',').map(code => code.trim()).filter(Boolean),

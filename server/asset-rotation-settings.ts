@@ -19,7 +19,7 @@ export function dailyAssetEnvironment(strategy: DailyAssetStrategy) {
     ASSET_ROTATION_HOLD_RANK_LIMIT: String(settings.holdRankLimit),
     ASSET_ROTATION_FREQUENCY: 'daily',
     ASSET_ROTATION_BACKTEST_VERSION: `${strategy}-return20-ma28-daily-v1`,
-    ASSET_ROTATION_COMBINATIONS_VERSION: `${strategy}-combinations-daily-v1`,
+    ASSET_ROTATION_COMBINATIONS_VERSION: `${strategy}-combinations-rolling-net-v1`,
     ASSET_ROTATION_LABEL: settings.label,
   };
 }

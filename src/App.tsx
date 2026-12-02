@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { ForwardValidation, RobustScoreExplanation, historyGroupLabels } from './CombinationScoring';
 import {
   Activity,
   AlertTriangle,
@@ -76,12 +77,18 @@ type WorkspaceTab = {
 
 const homeWorkspaceTab: WorkspaceTab = { id: 'dashboard', label: '主页', view: 'dashboard', icon: LayoutDashboard, closable: false };
 const screenerWorkspaceTab: WorkspaceTab = { id: 'screener', label: '条件选股', view: 'screener', icon: SlidersHorizontal, closable: true };
+const assetStrategyNames: Record<AssetStrategyId, { short: string; full: string }> = {
+  'asset-rotation': { short: '周度轮动·前2名', full: '全球资产 ETF 周度轮动（保持前2名）' },
+  'asset-rotation-top1': { short: '周度轮动·第1名', full: '全球资产 ETF 周度轮动（只持第1名）' },
+  'asset-rotation-daily-top1': { short: '日度轮动·第1名', full: '全球资产 ETF 日度轮动（只持第1名）' },
+  'asset-rotation-daily': { short: '日度轮动·前2名', full: '全球资产 ETF 日度轮动（保持前2名）' },
+};
 const strategyWorkspaceTabs: Record<StrategyId, WorkspaceTab> = {
   rotation: { id: 'strategy:rotation', label: '宽基动量轮动', view: 'strategy', strategyId: 'rotation', icon: Activity, closable: true },
-  'asset-rotation': { id: 'strategy:asset-rotation', label: '全球大类资产轮动', view: 'strategy', strategyId: 'asset-rotation', icon: GitMerge, closable: true },
-  'asset-rotation-top1': { id: 'strategy:asset-rotation-top1', label: '全球大类资产轮动（只持第1名）', view: 'strategy', strategyId: 'asset-rotation-top1', icon: GitMerge, closable: true },
-  'asset-rotation-daily-top1': { id: 'strategy:asset-rotation-daily-top1', label: '全球大类资产日度轮动（只持第1名）', view: 'strategy', strategyId: 'asset-rotation-daily-top1', icon: GitMerge, closable: true },
-  'asset-rotation-daily': { id: 'strategy:asset-rotation-daily', label: '全球大类资产日度轮动（保持前2名）', view: 'strategy', strategyId: 'asset-rotation-daily', icon: GitMerge, closable: true },
+  'asset-rotation': { id: 'strategy:asset-rotation', label: assetStrategyNames['asset-rotation'].short, view: 'strategy', strategyId: 'asset-rotation', icon: GitMerge, closable: true },
+  'asset-rotation-top1': { id: 'strategy:asset-rotation-top1', label: assetStrategyNames['asset-rotation-top1'].short, view: 'strategy', strategyId: 'asset-rotation-top1', icon: GitMerge, closable: true },
+  'asset-rotation-daily-top1': { id: 'strategy:asset-rotation-daily-top1', label: assetStrategyNames['asset-rotation-daily-top1'].short, view: 'strategy', strategyId: 'asset-rotation-daily-top1', icon: GitMerge, closable: true },
+  'asset-rotation-daily': { id: 'strategy:asset-rotation-daily', label: assetStrategyNames['asset-rotation-daily'].short, view: 'strategy', strategyId: 'asset-rotation-daily', icon: GitMerge, closable: true },
   'dual-etf': { id: 'strategy:dual-etf', label: '双 ETF 动量轮动', view: 'strategy', strategyId: 'dual-etf', icon: ArrowUpDown, closable: true },
   'industry-ma20': { id: 'strategy:industry-ma20', label: '行业 ETF 20 日均线', view: 'strategy', strategyId: 'industry-ma20', icon: TrendingUp, closable: true },
   intersection: { id: 'strategy:intersection', label: '策略交集', view: 'strategy', strategyId: 'intersection', icon: GitMerge, closable: true },
@@ -1467,6 +1474,7 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
   const [fiveYearDrawdownInput, setFiveYearDrawdownInput] = useState('');
   const [currentYearDrawdownInput, setCurrentYearDrawdownInput] = useState('');
   const [selectedCombinationCodes, setSelectedCombinationCodes] = useState<string[]>([]);
+  const [historyGroup, setHistoryGroup] = useState('');
   const [filters, setFilters] = useState<CombinationFilters>({ size: null, tenYearDrawdown: null, fiveYearDrawdown: null, currentYearDrawdown: null });
   const [result, setResult] = useState<AssetRotationCombinationsResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1479,13 +1487,14 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
   const scoreExplanationRef = useRef<HTMLDetailsElement>(null);
   const filterQuery = useMemo(() => {
     const parameters = new URLSearchParams();
+    if (historyGroup) parameters.set('historyGroup', historyGroup);
     if (filters.size !== null) parameters.set('size', String(filters.size));
     if (filters.tenYearDrawdown !== null) parameters.set('tenYearDrawdown', String(filters.tenYearDrawdown));
     if (filters.fiveYearDrawdown !== null) parameters.set('fiveYearDrawdown', String(filters.fiveYearDrawdown));
     if (filters.currentYearDrawdown !== null) parameters.set('currentYearDrawdown', String(filters.currentYearDrawdown));
     if (selectedCombinationCodes.length) parameters.set('codes', selectedCombinationCodes.join(','));
     return parameters.toString();
-  }, [filters.currentYearDrawdown, filters.fiveYearDrawdown, filters.size, filters.tenYearDrawdown, selectedCombinationCodes]);
+  }, [filters.currentYearDrawdown, filters.fiveYearDrawdown, filters.size, filters.tenYearDrawdown, selectedCombinationCodes, historyGroup]);
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -1521,13 +1530,14 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
   const names = useMemo(() => new Map(result?.universe.map((item) => [item.code, item.name]) ?? []), [result]);
   const combinationUniverse = useMemo(() => new Map(result?.universe.map((item) => [item.code, item]) ?? []), [result]);
   const first = result?.best;
+  const robustScoring = result?.scoring.model === 'rolling-net-v1' ? result.scoring : null;
   const usesSegmentedScoring = Boolean(
     result?.periods.earlyFiveYear
     && result.scoring.population.earlyFiveYearAnnualizedReturn
     && result.scoring.population.earlyFiveYearDrawdownAbsolute
     && result.scoring.population.rollingTwelveMonthReturnP10,
   );
-  const scoreExample = first && result ? (() => {
+  const scoreExample = first && result && !robustScoring ? (() => {
     const zScore = (value: number, metric: { mean: number; standardDeviation: number }) => (value - metric.mean) / metric.standardDeviation;
     const population = result.scoring.population;
     const earlyPeriod = result.periods.earlyFiveYear;
@@ -1556,7 +1566,10 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
   })() : null;
   const signedNumber = (value: number, digits: number) => `${value >= 0 ? '+' : '−'}${Math.abs(value).toFixed(digits)}`;
   const leaderMetrics = first && result ? sort.key === 'score'
-    ? { primaryLabel: '综合得分', primaryValue: first.compositeScore.toFixed(4), primaryClass: undefined, secondaryLabel: '近 10 年年化收益', secondaryValue: formatPct(first.tenYearAnnualizedReturn), secondaryClass: first.tenYearAnnualizedReturn >= 0 ? 'up' : 'down' }
+    ? { primaryLabel: robustScoring ? '滚动综合得分' : '综合得分', primaryValue: robustScoring && !first.robustness?.percentiles ? '未评分' : first.compositeScore.toFixed(robustScoring ? 2 : 4), primaryClass: undefined,
+      secondaryLabel: robustScoring ? '评分区间扣费年化' : '近 10 年年化收益',
+      secondaryValue: formatPct(first.robustness?.netAnnualizedReturn ?? first.tenYearAnnualizedReturn),
+      secondaryClass: (first.robustness?.netAnnualizedReturn ?? first.tenYearAnnualizedReturn) >= 0 ? 'up' : 'down' }
     : sort.key === 'ten-year'
       ? { primaryLabel: '近 10 年累计收益', primaryValue: formatPct(first.tenYearReturn), primaryClass: first.tenYearReturn >= 0 ? 'up' : 'down', secondaryLabel: '同期最大回撤', secondaryValue: formatPct(first.tenYearMaxDrawdown), secondaryClass: 'down' }
       : sort.key === 'five-year'
@@ -1596,6 +1609,7 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
     setPageInput('1');
   };
   const clearCombinationFilters = () => {
+    setHistoryGroup('');
     setSizeInput('');
     setTenYearDrawdownInput('');
     setFiveYearDrawdownInput('');
@@ -1719,6 +1733,11 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
       {error && <div className="combination-state error"><AlertTriangle size={16} />{error}</div>}
       {loading && !result && <div className="combination-state"><RefreshCw className="spin-icon" size={16} />正在读取全部组合回测</div>}
       {result && result.totalCombinations === 0 && <div className="combination-state">没有符合当前筛选条件的组合</div>}
+      {result && !robustScoring && <div className="combination-state">当前批次使用旧评分。点击“重新计算”后应用扣费滚动评分与逐年前向验证。</div>}
+      {robustScoring && <div className="robust-score-summary">
+        <strong>扣费滚动评分</strong><span>完整5年 {robustScoring.groups.full} 组 · 3—5年 {robustScoring.groups.limited} 组 · 观察组 {robustScoring.groups.observation} 组</span>
+        <span>按历史组分别排序 · 单边成本假设 {(robustScoring.settings.costBps / 100).toFixed(3)}%</span>
+      </div>}
       {result && first && leaderMetrics && <div className="combination-leader">
           <div><span>当前第一名</span><strong>{first.codes.map((code) => names.get(code) ?? code).join(' / ')}</strong><small>{first.codes.join(' · ')}</small></div>
           <div className="combination-score-metric">
@@ -1727,6 +1746,7 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
               {sort.key === 'score' && <details ref={scoreExplanationRef} className="score-explanation">
                 <summary title="查看综合得分计算说明" aria-label="查看综合得分计算说明"><CircleHelp size={14} /></summary>
                 <div className="score-explanation-popover">
+                  {robustScoring ? <RobustScoreExplanation scoring={robustScoring} combination={first} /> : <>
                   <div className="score-explanation-head"><strong>综合得分计算</strong><span>各项先标准化，再按权重加减</span></div>
                   <div className="score-explanation-groups">
                     {usesSegmentedScoring ? <>
@@ -1761,6 +1781,7 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
                     <p><b>组合范围</b>完整枚举 3—{result.universe.length} 只 ETF，排除仅含 2 只 ETF 的组合。</p>
                     <p><b>执行规则</b>{isAssetRotation ? `${isWeekly ? '周末' : '每日'}收盘信号、20 日涨幅排名、MA28 与${isAssetRotationTop1 ? '第 1 名' : '前 2 名'}持有。` : isIndustryMa20 ? '每日收盘信号、放量突破 MA20 且量比不低于 1.5 时入场，跌破 MA20 退出。' : '每日收盘信号、收盘价相对 MA20 的动量排名与第 1 名持有。'}未计手续费、滑点与冲击成本。</p>
                   </div>
+                  </>}
                 </div>
               </details>}
             </div>
@@ -1769,9 +1790,13 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
           <div><span>{leaderMetrics.secondaryLabel}</span><strong className={leaderMetrics.secondaryClass}>{leaderMetrics.secondaryValue}</strong></div>
           <div><span>当前持仓</span><strong>{first.currentHolding ? names.get(first.currentHolding) ?? first.currentHolding : '空仓'}</strong></div>
       </div>}
+      {robustScoring && <ForwardValidation scoring={robustScoring} />}
       {result && <>
         <form className="combination-filter-bar" onSubmit={(event) => { event.preventDefault(); applyCombinationFilters(); }}>
           <div className="combination-filter-title"><Filter size={15} /><span>筛选条件</span></div>
+          {robustScoring && <label><span>历史分组</span><select aria-label="组合历史分组" value={historyGroup} onChange={event => { setHistoryGroup(event.target.value); setPage(1); }}>
+            <option value="">全部分组</option><option value="full">完整5年</option><option value="limited">3—5年</option><option value="observation">观察组（未评分）</option>
+          </select></label>}
           <label><span>ETF 数量</span><input type="number" min="1" step="1" placeholder="全部" value={sizeInput} onChange={(event) => setSizeInput(event.target.value)} /></label>
           <label><span>10 年回撤</span><div className="combination-percentage-input"><input type="number" step="0.01" placeholder="如 -30" value={tenYearDrawdownInput} onChange={(event) => setTenYearDrawdownInput(event.target.value)} /><b>%</b></div></label>
           <label><span>5 年回撤</span><div className="combination-percentage-input"><input type="number" step="0.01" placeholder="如 -25" value={fiveYearDrawdownInput} onChange={(event) => setFiveYearDrawdownInput(event.target.value)} /><b>%</b></div></label>
@@ -1782,15 +1807,24 @@ function RotationCombinationExplorer({ strategy, rotationPoolCodes, rotationPool
           </div>
         </form>
         <div className="combination-table-wrap">
-          <table className="combination-table">
-            <thead><tr><th>序号</th><th title="全部组合中的固定综合排名，筛选后不变">排名</th><th>ETF 组合</th><th>数量</th><th>{sortableHeader('score', '综合得分')}</th><th>{sortableHeader('ten-year', '近10年收益')}</th><th>10年年化</th><th>10年回撤</th><th>{sortableHeader('five-year', '近5年收益')}</th><th>5年年化</th><th>5年回撤</th><th>{sortableHeader('current-year', `${result.periods.currentYear.year}收益`)}</th><th>今年回撤</th><th>{isWeekly ? '周度交易' : '每日交易'}</th><th>当前持仓</th><th>操作</th></tr></thead>
+          <table className={`combination-table${robustScoring ? ' is-robust-scoring' : ''}`}>
+            <thead><tr><th>序号</th><th title="全部组合中的固定综合排名，筛选后不变">排名</th><th>ETF 组合</th><th>数量</th><th>{sortableHeader('score', '综合得分')}</th>{robustScoring && <><th title="每月完整12个月净收益的中位数">滚动年净收益</th><th title="滚动12个月净收益第10百分位">较差年度收益</th><th title="滚动12个月最大回撤幅度第90百分位">较差年度回撤</th><th title="含截至当前尚未修复的回撤">最长回本交易日</th></>}<th>{sortableHeader('ten-year', robustScoring ? '10年毛收益' : '近10年收益')}</th><th>10年年化</th><th>10年回撤</th><th>{sortableHeader('five-year', robustScoring ? '5年毛收益' : '近5年收益')}</th><th>5年年化</th><th>5年回撤</th><th>{sortableHeader('current-year', `${result.periods.currentYear.year}收益`)}</th><th>今年回撤</th><th>{isWeekly ? '周度交易' : '每日交易'}</th><th>当前持仓</th><th>操作</th></tr></thead>
             <tbody>{result.combinations.map((item) => (
               <tr key={item.id}>
                 <td className="combination-sequence">{item.displayRank.toLocaleString()}</td>
                 <td><RankBadge rank={item.compositeRank} /></td>
                 <td><CombinationAssetsCell codes={item.codes} assetClasses={item.assetClasses} universe={combinationUniverse} /></td>
                 <td>{item.size}</td>
-                <td className={item.compositeScore >= 0 ? 'up' : 'down'}>{item.compositeScore.toFixed(4)}</td>
+                <td className={item.compositeScore >= 0 ? 'up' : 'down'}>
+                  {robustScoring && !item.robustness?.percentiles ? '—' : item.compositeScore.toFixed(robustScoring ? 2 : 4)}
+                  {item.robustness && <small className="score-history-group">{historyGroupLabels[item.robustness.historyGroup]}</small>}
+                </td>
+                {robustScoring && <>
+                  <td>{item.robustness?.rollingReturnMedian == null ? '—' : <Change value={item.robustness.rollingReturnMedian} />}</td>
+                  <td>{item.robustness?.rollingReturnP10 == null ? '—' : <Change value={item.robustness.rollingReturnP10} />}</td>
+                  <td>{item.robustness?.rollingDrawdownP90 == null ? '—' : `-${item.robustness.rollingDrawdownP90.toFixed(2)}%`}</td>
+                  <td title={`截至当前尚未回本 ${item.robustness?.ongoingRecoveryDays ?? 0} 个交易日`}>{item.robustness?.recoveryDays ?? '—'}</td>
+                </>}
                 <td><Change value={item.tenYearReturn} /></td>
                 <td><Change value={item.tenYearAnnualizedReturn} /></td>
                 <td><Change value={item.tenYearMaxDrawdown} /></td>
@@ -1837,7 +1871,7 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
   const isAssetRotationTop1 = variant === 'asset-top1';
   const isWeekly = isAssetRotation && !dailyAsset;
   const assetStrategy: AssetStrategyId = dailyAsset ? isAssetRotationTop1 ? 'asset-rotation-daily-top1' : 'asset-rotation-daily' : isAssetRotationTop1 ? 'asset-rotation-top1' : 'asset-rotation';
-  const assetTitle = dailyAsset ? `全球大类资产 ETF 日度轮动（${isAssetRotationTop1 ? '只持第 1 名' : '保持前 2 名'}）` : isAssetRotationTop1 ? '全球大类资产 ETF 轮动（只持第 1 名）' : '全球大类资产 ETF 轮动';
+  const assetTitle = assetStrategyNames[assetStrategy].full;
   const isDualEtf = variant === 'dual';
   const isIndustryMa20 = variant === 'industry';
   const leader = markets[0];
@@ -2019,6 +2053,12 @@ function StrategyCenter({ markets, yearPerformance, strategyBacktest, poolEditor
             <AnnualReturnChart data={filteredPerformanceReturns} />
             <div className="performance-table-wrap">
               <table className="performance-table">
+                <colgroup>
+                  <col className="performance-year-column" />
+                  <col span={2} className="performance-return-column" />
+                  <col span={2} className="performance-count-column" />
+                  <col className="performance-holding-column" />
+                </colgroup>
                 <thead><tr><th>年份</th><th>收益率</th><th>最大回撤</th><th>交易次数</th><th>可用标的</th><th>年末持仓</th></tr></thead>
                 <tbody>
                   {[...performanceReturns].reverse().map((item) => (
@@ -2109,7 +2149,7 @@ function PoolRemovalDialog({ market, strategyName, deferred = false, onCancel, o
 
 function AssetRotationStrategy({ top1 = false, daily = false }: { top1?: boolean; daily?: boolean }) {
   const strategy: AssetStrategyId = daily ? top1 ? 'asset-rotation-daily-top1' : 'asset-rotation-daily' : top1 ? 'asset-rotation-top1' : 'asset-rotation';
-  const strategyName = daily ? `全球大类资产日度轮动（${top1 ? '只持第 1 名' : '保持前 2 名'}）` : top1 ? '全球大类资产轮动（只持第 1 名）' : '全球大类资产轮动';
+  const strategyName = assetStrategyNames[strategy].full;
   const endpoint = `/api/strategy/${strategy}`;
   const [snapshot, setSnapshot] = useState<RotationResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -4041,22 +4081,22 @@ export default function App() {
               </button>
               <button className={view === 'strategy' && strategyId === 'asset-rotation' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation')}>
                 <span className="strategy-icon"><GitMerge size={16} /></span>
-                <span><strong>全球大类资产轮动</strong><small>20日涨幅 · MA28 · 动态标的池</small></span>
+                <span title={assetStrategyNames['asset-rotation'].full}><strong>{assetStrategyNames['asset-rotation'].short}</strong><small>全球资产 · 20日涨幅 / MA28</small></span>
                 <span className="live-dot" />
               </button>
               <button className={view === 'strategy' && strategyId === 'asset-rotation-top1' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation-top1')}>
                 <span className="strategy-icon"><GitMerge size={16} /></span>
-                <span><strong>全球大类资产轮动（只持第1名）</strong><small>20日涨幅 · MA28 · 周度轮换</small></span>
+                <span title={assetStrategyNames['asset-rotation-top1'].full}><strong>{assetStrategyNames['asset-rotation-top1'].short}</strong><small>全球资产 · 20日涨幅 / MA28</small></span>
                 <span className="live-dot" />
               </button>
               <button className={view === 'strategy' && strategyId === 'asset-rotation-daily-top1' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation-daily-top1')}>
                 <span className="strategy-icon"><GitMerge size={16} /></span>
-                <span><strong>全球大类资产日度轮动（只持第1名）</strong><small>每日 · 只持第1名</small></span>
+                <span title={assetStrategyNames['asset-rotation-daily-top1'].full}><strong>{assetStrategyNames['asset-rotation-daily-top1'].short}</strong><small>全球资产 · 20日涨幅 / MA28</small></span>
                 <span className="live-dot" />
               </button>
               <button className={view === 'strategy' && strategyId === 'asset-rotation-daily' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('asset-rotation-daily')}>
                 <span className="strategy-icon"><GitMerge size={16} /></span>
-                <span><strong>全球大类资产日度轮动（保持前2名）</strong><small>每日 · 保持前2名</small></span>
+                <span title={assetStrategyNames['asset-rotation-daily'].full}><strong>{assetStrategyNames['asset-rotation-daily'].short}</strong><small>全球资产 · 20日涨幅 / MA28</small></span>
                 <span className="live-dot" />
               </button>
               <button className={view === 'strategy' && strategyId === 'industry-ma20' ? 'strategy-item active' : 'strategy-item'} onClick={() => openStrategy('industry-ma20')}>

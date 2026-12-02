@@ -1,4 +1,5 @@
 import Fastify from 'fastify';
+import type { HistoryGroup } from '../shared/combination-scoring.js';
 import { isDailyAssetStrategy } from './asset-rotation-settings.js';
 import { registerDailyAssetRoutes } from './daily-asset-routes.js';
 import { getAfterCloseSchedulerStatus, startAfterCloseScheduler } from './after-close-scheduler.js';
@@ -8,6 +9,7 @@ import { closeMysqlStore, deleteMysqlSavedRotationPool, initializeMysqlStore, li
 const app = Fastify({ logger: true });
 registerDailyAssetRoutes(app);
 type CombinationQuery = {
+  historyGroup?: HistoryGroup;
   sort?: AssetRotationCombinationSort;
   direction?: AssetRotationCombinationDirection;
   page?: string;
@@ -19,6 +21,7 @@ type CombinationQuery = {
   codes?: string;
 };
 const combinationFilters = (query: CombinationQuery) => ({
+  historyGroup: query.historyGroup,
   size: Number(query.size),
   tenYearDrawdown: Number(query.tenYearDrawdown),
   fiveYearDrawdown: Number(query.fiveYearDrawdown),

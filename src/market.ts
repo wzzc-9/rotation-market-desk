@@ -47,7 +47,10 @@ export type RotationBacktestResponse = {
 
 export type AssetRotationBacktestResponse = RotationBacktestResponse;
 
+import type { HistoryGroup, RobustCombinationMetrics, RobustScoring } from '../shared/combination-scoring';
+
 export type AssetRotationCombination = {
+  robustness?: RobustCombinationMetrics;
   id: string;
   size: number;
   codes: string[];
@@ -92,13 +95,15 @@ export type AssetRotationCombinationsResponse = {
   totalCombinations: number;
   allCombinations: number;
   filters: {
+    historyGroup?: HistoryGroup | null;
     size: number | null;
     tenYearDrawdown: number | null;
     fiveYearDrawdown: number | null;
     currentYearDrawdown: number | null;
     codes: string[];
   };
-  scoring: {
+  scoring: RobustScoring | {
+    model?: 'legacy';
     formula: string;
     population: {
       tenYearAnnualizedReturn?: AssetRotationScoreMetricPopulation;
