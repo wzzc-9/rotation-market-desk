@@ -2492,6 +2492,7 @@ export function calculateAssetRotationYearPerformance(markets: Awaited<ReturnTyp
 function getSymbol(code: string) {
   const symbol = [...readRotationConfig().symbols, ...readAssetRotationConfig().symbols, ...readAssetRotationTop1Config().symbols, ...dailyAssetStrategies.flatMap(strategy => readDailyAssetConfig(strategy).symbols), ...readDualEtfConfig().symbols, ...readIndustryMa20Config().symbols].find((item) => item.code === code);
   if (symbol) return symbol;
+  if (code === '000922') return { marketCode: 'sh000922', code, name: '中证红利', category: 'A股宽基' as const };
   if (/^[03]\d{5}$/.test(code)) return { marketCode: `sz${code}`, code, name: code, category: 'A股宽基' as const };
   if (/^6\d{5}$/.test(code)) return { marketCode: `sh${code}`, code, name: code, category: 'A股宽基' as const };
   throw new Error(`不支持的行情代码：${code}`);

@@ -974,3 +974,16 @@ input[type="range"] { width: 100%; height: 3px; accent-color: #c85454; cursor: p
   .robust-score-row > span:last-child { grid-column: 1 / -1; }
   .forward-validation > summary span { display: block; padding: 6px 0; }
 }
+.timing-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:13px; }
+.timing-controls :is(input,button) { border:1px solid #d8e0e7; padding:5px 8px; border-radius:5px; background:white; color:#42586b; }
+.timing-controls input { width:64px; }
+.timing-controls button.active { background:#165e52; color:white; }
+.timing-chart-grid { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.timing-chart-grid .panel { min-width:0; padding:16px; }
+.timing-chart { height:320px; }
+.timing-view .panel-title-row { flex-wrap:wrap; gap:8px; }
+.timing-view .year-trades-table { min-width:1080px; }
+.timing-view .year-trades-table th:nth-child(5) { width:16%; }
+.timing-view .year-trades-table :is(th,td):nth-child(n+6) { text-align:right; font-variant-numeric:tabular-nums; }
+.timing-view .year-trades-table th:is(:nth-child(3),:nth-child(4),:nth-last-child(-n+2)) { width:11%; }
+@media(max-width:960px){ .timing-chart-grid { grid-template-columns:minmax(0,1fr); } }

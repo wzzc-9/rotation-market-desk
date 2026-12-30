@@ -1,3 +1,4 @@
+import { timingHistory } from './timing.js';
 import Fastify from 'fastify';
 import type { HistoryGroup } from '../shared/combination-scoring.js';
 import { isDailyAssetStrategy } from './asset-rotation-settings.js';
@@ -8,6 +9,16 @@ import { closeMysqlStore, deleteMysqlSavedRotationPool, initializeMysqlStore, li
 
 const app = Fastify({ logger: true });
 registerDailyAssetRoutes(app);
+
+app.get<{ Querystring: { refresh?: string } }>('/api/strategy/growth-dividend', async (request, reply) => {
+  reply.header('Cache-Control', 'no-store');
+  try {
+    return await timingHistory(request.query.refresh === '1');
+  } catch (error) {
+    request.log.error(error);
+    return reply.code(502).send({ message: '指数历史读取失败' });
+  }
+});
 type CombinationQuery = {
   historyGroup?: HistoryGroup;
   sort?: AssetRotationCombinationSort;
